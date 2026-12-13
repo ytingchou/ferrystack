@@ -1,0 +1,57 @@
+name: Build FerryStack release
+
+# 手動執行：Actions -> Build FerryStack release -> Run workflow，輸入版本號。
+# 會在 Windows 上測試並編譯單一 exe，並建立一個 orphan tag，tag 內只有
+# FerryStack.exe、README.md、SHA256SUMS.txt，公司 sync 該 tag 即可取得。
+# 只留 workflow_dispatch，避免 push 誤觸發版。
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test and build FerryStack.exe
+        shell: bash
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test ./...
+          mkdir -p dist
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
+            go build -trimpath -ldflags="-H windowsgui -s -w" -o dist/FerryStack.exe .
+          ls -l dist/FerryStack.exe
+
+      - name: Create orphan release tag
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version || 'v0.1.0' }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/release
+          cp dist/FerryStack.exe /tmp/release/
+          cp README.md /tmp/release/
+          (cd /tmp/release && sha256sum FerryStack.exe > SHA256SUMS.txt)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan release-tmp
+          git rm -rf . >/dev/null 2>&1 || true
+          cp /tmp/release/FerryStack.exe /tmp/release/README.md /tmp/release/SHA256SUMS.txt .
+          git add FerryStack.exe README.md SHA256SUMS.txt
+          git commit -m "FerryStack ${VERSION} (Windows portable exe)"
+          git tag -f "${VERSION}"
+          git push origin "refs/tags/${VERSION}" --force
