@@ -6,22 +6,26 @@ Windows 單一免安裝 exe（Go + WebView2）、深色介面、繁體中文、�
 
 ## 介面預覽
 
-以下為照實際版面繪製的示意圖，非實機截圖。
+以下為照實際版面繪製的示意圖，非實機截圖（v0.1.2 版面）。
 
-![主畫面：渡船佇列](docs/main.svg)
+![主畫面：快速建立備份、渡船佇列與上手清單](docs/main.svg)
 
-![散落偵測雷達與備份計畫範本](docs/radar.svg)
+![備份計畫編輯器：選檔案多選、拖放區、一鍵加入書籤與 Quick Access、來源標示](docs/radar.svg)
 
-![接收還原：還原地圖、ACK 回執與情境教練](docs/receive.svg)
+![接收還原：還原地圖與 ACK 回執](docs/receive.svg)
+
+![新手引導：一鍵建立推薦備份預覽與第一船估算](docs/onboarding.svg)
+
+![情境教練提示卡與 F1 我卡住了](docs/coach.svg)
 
 ## 快速開始
 
 ### 舊電腦（打包端）
 
-1. 把 `FerryStack.exe` 放到舊電腦上直接執行，免安裝。第一次開啟會走新手引導（歡迎流程 + 聚光燈導覽 + 自動打勾清單，可重播）。
-2. 確認角色切在「舊電腦 · 打包」。打包暫存預設用 `D:\FerryStack`，避免佔 C 槽；沒有 D 槽時退回 exe 旁的 `FerryStackData` 資料夾。
-3. 先跑一次「散落偵測雷達」，看 Desktop、Documents、Downloads、Pictures、Videos、VSCode 未存檔 Backups、Chrome / Edge 所有 profile 的書籤、Windows 快速存取（Quick Access）釘選、D 槽專案區各有多少東西、最近何時修改、有沒有大檔、重複檔或敏感檔警告。
-4. 用範本或自訂建立備份計畫（見下表），或直接用雷達結果建計畫。計畫會依優先順序排成 Wave 0 必救 → Wave 1 工作 → Wave 2 大檔。
+1. 把 `FerryStack.exe` 放到舊電腦上直接執行，免安裝。第一次開啟會走「快速建立備份」新手引導（6 步，可跳過任一步、設定頁可重播，含聚光燈導覽與自動打勾上手清單）。
+2. 選角色「舊電腦送出」→ 確認打包暫存（預設 `D:\FerryStack`，避免佔 C 槽；沒有 D 槽時退回 exe 旁 `FerryStackData`）與共用碟位置。
+3. 一鍵掃描「散落偵測雷達」，看 Desktop、Documents、Downloads、Pictures、Videos、VSCode 未存檔 Backups、Chrome / Edge 所有 profile 的書籤、Windows 快速存取（Quick Access）釘選、D 槽專案區各有多少東西、哪些敏感、哪些會被遺漏。
+4. 按「⚡ 一鍵建立推薦備份」：先預覽救命包（含書籤/Quick Access）與瀏覽器與快速存取計畫、第一船 Wave 0 檔案數/大小與總船次估算，你確認後才建立計畫（已有同範本/同名計畫不重複建；這一步不打包、不裝船）。也可以用範本或自訂建立計畫（見下表）。計畫依優先順序排成 Wave 0 必救 → Wave 1 工作 → Wave 2 大檔。
 5. 按打包：成千小檔被打成單一 `.ferrypack` 封存包（zip + `manifest.json`，每檔與每包都有 SHA256；已壓縮格式直接存入、文字檔才壓縮；跨計畫去重、增量跳過未變檔），再切成不超過可用容量的「船」。共用碟容量預設 300MB、保留緩衝可用 280MB，可在設定調整。
 6. 把共用碟接上，按「一鍵裝船到共用碟」：程式把排在最前面的船複製過去並驗證 hash。長時間操作有進度、可暫停 / 取消，斷電後可依 journal 續跑。
 7. 等新電腦還原完成並寫回 ACK 回執。舊電腦讀到 ACK 才把該船標記為送達，並在你確認後才清理共用碟上的那一船、提示裝下一船。
@@ -77,7 +81,8 @@ Windows 單一免安裝 exe（Go + WebView2）、深色介面、繁體中文、�
 - **防毒友善單包**：成千小檔變成少數大封存包，減少防毒逐檔開啟掃描的等待（見下方誠實註記）。
 - **還原地圖**：還原前先預覽每個檔案的去向與衝突，較新的檔預設不覆寫。
 - **驗證演習**：hash 驗證 + 抽樣還原比對，先確認包是好的，再真的還原。
-- **情境教練**：智慧提示只在卡住、出錯或用笨方法時出現，寫明「因為你剛剛…」，可選現在試試 / 稍後 / 不要再提醒；熟練後不再提示，每個 session 最多 1 則，可全關。按 F1「我卡住了」可用中文描述問題搜尋解法。
+- **快速建立備份**：新手引導與總覽/計畫頁的「⚡ 一鍵建立推薦備份」先預覽救命包 + 瀏覽器與快速存取計畫、偵測到的書籤/Quick Access、第一船 Wave 0 估算與總船次，確認後才建立（不重複建已有計畫），接著引導預覽波次、打包第一船。
+- **情境教練**：智慧提示不開程式廣播，只在你卡住、出錯或用笨方法的那一刻出現，寫明「因為你剛剛…」，可選現在試試（直接帶到對應功能）/ 稍後 / 不要再提醒；熟練（用過 3 次）不再提示，每個 session 最多 1 則，可全關。觸發情境包括：尚無計畫、計畫無來源就儲存/打包、未設共用碟就裝船、雷達掃到書籤/Quick Access 但計畫未納入、來源幾乎都是大檔、手動貼路徑多次、打包完成、裝船等 ACK、敏感檔未加密、超空間上限、重複大檔。按 F1「我卡住了」可搜尋「快速建立備份」「書籤」「Quick Access」「拖放沒反應」「選檔案」「第一船」「ACK」等中文查詢並跳轉。
 
 狀態以原子寫入保存並保留 `.bak`，程式被強制關閉或 Windows 更新重開機，重新開啟可接回進度。
 
@@ -112,4 +117,4 @@ go test ./...
 
 ## 發版方式
 
-GitHub Actions 手動發版：Actions → Build FerryStack release → Run workflow，輸入版本號（例如 `v0.1.1`），或修改 `.github/release-version` 並 push 到 main 自動發版。workflow 在 Windows runner 上跑 `go test ./...` 後交叉編譯，建立 orphan tag，tag 內只有 `FerryStack.exe`、`README.md`、`SHA256SUMS.txt` 三個檔案。公司端 sync 該 tag 即可取得該版本，不需要下載 release asset。
+GitHub Actions 手動發版：Actions → Build FerryStack release → Run workflow，輸入版本號（例如 `v0.1.2`），或修改 `.github/release-version` 並 push 到 main 自動發版。workflow 在 Windows runner 上跑 `go test ./...` 後交叉編譯，建立 orphan tag，tag 內只有 `FerryStack.exe`、`README.md`、`SHA256SUMS.txt` 三個檔案。公司端 sync 該 tag 即可取得該版本，不需要下載 release asset。

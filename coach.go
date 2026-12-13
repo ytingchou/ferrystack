@@ -5,6 +5,7 @@ package main
 // 不要再提醒；熟練（用過 3 次）不再提示、每 session 最多 1 則、可全關。
 
 import (
+	"sort"
 	"strings"
 	"time"
 )
@@ -25,6 +26,12 @@ type coachContext struct {
 	BatteryPct   int
 	Charging     bool
 	Now          time.Time
+	// v0.1.2 event details supplied by the UI / api layer:
+	PlanName        string   // plan being saved/packed, when relevant
+	SourceCount     int      // sources on that plan (-1 = unknown)
+	ManualPathAdds  int      // manual path entries this session
+	LargeRatio      float64  // share of total size in Wave 2 (0..1), -1 unknown
+	DetectedMissing []string // labels of bookmarks/Quick Access not in any plan
 }
 
 func evaluateCoach(st *State, ctx coachContext) *CoachTip {
@@ -36,6 +43,66 @@ func evaluateCoach(st *State, ctx coachContext) *CoachTip {
 		now = time.Now()
 	}
 	var tips []CoachTip
+
+	// --- v0.1.2 事件情境：使用者剛做了什麼 / 卡在哪（優先於一般狀態提示）---
+	switch ctx.Event {
+	case "plansPageEmpty":
+		if len(st.Plans) == 0 {
+			tips = append(tips, CoachTip{
+				ID: "no-plan-quick-setup", Title: "還沒有計畫？一鍵建立推薦備份",
+				Body:        "不用從零想來源：按「⚡ 一鍵建立推薦備份」，渡棧會先預覽救命包（文件、VSCode 未存檔、書籤、Quick Access）與瀏覽器與快速存取計畫，你確認後才建立，不會偷偷打包。",
+				Because:     "因為你剛打開備份計畫頁，但目前還沒有任何計畫。",
+				ActionLabel: "⚡ 一鍵建立推薦備份", ActionTarget: "quickSetup",
+			})
+		}
+	case "planSaveNoSources", "planPackNoSources":
+		name := ctx.PlanName
+		if name == "" {
+			name = "這個計畫"
+		}
+		tips = append(tips, CoachTip{
+			ID: "plan-no-sources", Title: "計畫還沒有來源",
+			Body:        "「" + name + "」沒有任何來源，儲存/打包都會是空的。用「📁 選資料夾」「🗂 選檔案（可多選）」、直接拖放，或一鍵加入 Chrome 書籤 / Quick Access，最快。",
+			Because:     "因為你剛想儲存或打包一個還沒有來源的計畫。",
+			ActionLabel: "回到計畫編輯器加來源", ActionTarget: "plans",
+		})
+	case "shipLoadNoShared", "shipLoadFailed":
+		if strings.TrimSpace(st.Settings.SharedDir) == "" {
+			tips = append(tips, CoachTip{
+				ID: "no-shared-dir", Title: "還沒設定共用碟，船沒地方停",
+				Body:        "先選共用碟資料夾（那顆只有 300MB 的共用空間）。新舊電腦要選同一個位置，船隻停靠、ACK 回執都靠它。",
+				Because:     "因為你剛想裝船，但共用碟還沒設定。",
+				ActionLabel: "去設定共用碟", ActionTarget: "settings",
+			})
+		}
+	case "scanDone":
+		if len(ctx.DetectedMissing) > 0 {
+			tips = append(tips, CoachTip{
+				ID: "detected-not-in-plan", Title: "雷達找到書籤/快速存取，但計畫沒納入",
+				Body:        "偵測到 " + strings.Join(ctx.DetectedMissing, "、") + "，但目前沒有計畫包含它們。按「⚡ 一鍵建立推薦備份」或在計畫編輯器一鍵加入，別讓書籤和釘選留在舊電腦。",
+				Because:     "因為你剛跑完雷達，掃到書籤/Quick Access，但計畫還沒納入。",
+				ActionLabel: "⚡ 一鍵建立推薦備份", ActionTarget: "quickSetup",
+			})
+		}
+	case "manualPathRepeated":
+		if ctx.ManualPathAdds >= 3 {
+			tips = append(tips, CoachTip{
+				ID: "manual-path-repeated", Title: "貼路徑貼累了？用選的或拖的",
+				Body:        "你已經手動貼了好幾次路徑。其實可以按「🗂 選檔案（可多選）」一次框選多個檔案，或把檔案/資料夾直接拖進編輯器的拖放區，快很多也不怕打錯字。",
+				Because:     "因為你剛連續手動輸入了多次路徑。",
+				ActionLabel: "回到計畫編輯器", ActionTarget: "plans",
+			})
+		}
+	case "wavesViewed":
+		if ctx.LargeRatio >= 0.7 {
+			tips = append(tips, CoachTip{
+				ID: "large-files-dominate", Title: "來源幾乎都是大檔，先救命模式",
+				Body:        "這個計畫的容量大多被大檔佔據，第一船很容易被影片/安裝檔塞滿。建議先按救命模式只打包 Wave 0（重要小檔），大檔排後面的船慢慢渡。",
+				Because:     "因為你剛看完波次，這個計畫的大檔佔了七成以上容量。",
+				ActionLabel: "去救命模式", ActionTarget: "overview",
+			})
+		}
+	}
 
 	// 電池低且未充電 + 還沒打包救命包
 	if st.Settings.Role == "sender" && ctx.BatteryKnown && !ctx.Charging && ctx.BatteryPct >= 0 && ctx.BatteryPct <= 30 {
@@ -49,7 +116,7 @@ func evaluateCoach(st *State, ctx coachContext) *CoachTip {
 			tips = append(tips, CoachTip{
 				ID: "battery-rescue", Title: "電池快沒了，先救命包",
 				Body:        "先按總覽的「救命模式」，只打包價值密度最高、能塞滿第一船的檔案（文件、未存檔備份、書籤），大檔之後再說。",
-				Because:     "因為你的筆電電池低於 30% 且未充電，還沒有任何封存包。",
+				Because:     "因為你剛剛的電池狀態顯示低於 30% 且未充電，而且還沒有任何封存包。",
 				ActionLabel: "去救命模式", ActionTarget: "overview",
 			})
 		}
@@ -100,7 +167,7 @@ func evaluateCoach(st *State, ctx coachContext) *CoachTip {
 		tips = append(tips, CoachTip{
 			ID: "shared-full-ack", Title: "共用碟快滿了，先清 ACK",
 			Body:        "共用碟剩餘空間不足一船。先在新電腦還原並確認 ACK 已寫回，再回來清理已確認的船隻，騰出空間裝下一船。不要直接手動刪共用碟上的包。",
-			Because:     "因為共用碟剩餘空間不足一船，而且還有船在等待 ACK。",
+			Because:     "因為你剛剛的共用碟剩餘空間不足一船，而且還有船在等待 ACK。",
 			ActionLabel: "檢查 ACK", ActionTarget: "overview",
 		})
 	}
@@ -108,7 +175,7 @@ func evaluateCoach(st *State, ctx coachContext) *CoachTip {
 		tips = append(tips, CoachTip{
 			ID: "ack-waiting-long", Title: "有船等 ACK 超過一天",
 			Body:        "船已裝到共用碟超過 24 小時還沒收到回執。確認新電腦已開渡棧切到「接收」、選同一個共用碟並完成還原；還原成功會自動寫 ACK。",
-			Because:     "因為有一艘船等待 ACK 已超過一天。",
+			Because:     "因為你剛剛查看時，有一艘船等待 ACK 已超過一天。",
 			ActionLabel: "看渡船佇列", ActionTarget: "overview",
 		})
 	}
@@ -132,6 +199,13 @@ func evaluateCoach(st *State, ctx coachContext) *CoachTip {
 				Body:        "封存包已在 D 槽。按「重新排船」依計畫優先順序切成 280MB 船次，再「裝下一船」複製到共用碟（只複製少數大包，防毒掃描快很多）。",
 				Because:     "因為你剛打包完成，但還沒有排船/裝船。",
 				ActionLabel: "去渡船艙", ActionTarget: "overview",
+			})
+		} else if hasQueued {
+			tips = append(tips, CoachTip{
+				ID: "pack-done-load-next", Title: "打包完成，船已排好",
+				Body:        "渡船佇列裡已經有排好的船次。確認共用碟接上後按「裝下一船」，複製完會自動驗證 hash；到新電腦還原後記得回來檢查 ACK。",
+				Because:     "因為你剛打包完成，船次已經排在渡船佇列裡。",
+				ActionLabel: "去裝下一船", ActionTarget: "overview",
 			})
 		}
 	}
@@ -168,7 +242,7 @@ func evaluateCoach(st *State, ctx coachContext) *CoachTip {
 			tips = append(tips, CoachTip{
 				ID: "plan-over-cap", Title: "計畫超過空間上限",
 				Body:        "「" + p.Name + "」的封存包已超過你設的上限。在計畫上按「空間淘汰預覽」，先看會淘汰哪些舊版本再確認；渡棧絕不刪來源檔。",
-				Because:     "因為這個計畫的封存包總量剛超過你設定的空間上限。",
+				Because:     "因為你剛剛的計畫封存包總量超過了你設定的空間上限。",
 				ActionLabel: "去計畫", ActionTarget: "plans",
 			})
 			break
@@ -209,6 +283,12 @@ var helpIntents = []struct {
 	Keywords []string
 	Result   HelpResult
 }{
+	{[]string{"快速建立", "一鍵建立", "推薦備份", "新手", "第一次", "怎麼開始", "快速備份"}, HelpResult{"快速建立備份（推薦）", "按「⚡ 一鍵建立推薦備份」：先預覽救命包（桌面/文件/下載、VSCode 未存檔、書籤、Quick Access）與瀏覽器與快速存取計畫、第一船 Wave 0 內容與船次估算，確認後才建立計畫；打包與裝船仍由你按。已有同範本/同名計畫不會重複建。", "quickSetup"}},
+	{[]string{"拖放沒反應", "拖不進去", "拖放", "拖曳", "drop"}, HelpResult{"拖放沒反應怎麼辦", "把檔案/資料夾拖進計畫編輯器的虛線拖放區即可加入來源。WebView2 有時拿不到完整路徑，程式會明確提示；這時改用「🗂 選檔案（可多選）」或「📁 選資料夾」，效果一樣。編輯器未開啟時拖入會先暫存，開啟編輯器自動加入。", "plans"}},
+	{[]string{"選檔案", "多選", "挑檔案", "單一檔案"}, HelpResult{"選檔案（可多選）", "計畫編輯器按「🗂 選檔案（可多選）…」，在 Windows 對話框用 Ctrl/Shift 一次挑多個檔案加入來源；資料夾用「📁 選資料夾…」，也可以直接拖放。來源清單以 📁/🗂 標示資料夾與檔案。", "plans"}},
+	{[]string{"第一船", "wave 0", "wave0", "必救", "先送什麼"}, HelpResult{"第一船先送什麼", "第一船是 Wave 0 必救：價值密度（重要性/大小）最高、能塞滿一船的小而重要檔案，如文件、未存檔備份、書籤、憑證。快速建立備份的預覽會估算第一船檔案數、大小與總船次；救命模式只打包 Wave 0。", "quickSetup"}},
+	{[]string{"chrome書籤", "chrome 書籤", "書籤備份", "書籤"}, HelpResult{"Chrome/Edge 書籤備份", "計畫編輯器按「＋ Chrome 書籤 / ＋ Edge 書籤」一鍵加入所有 profile 的 Bookmarks（含 .bak），或用「瀏覽器與快速存取」範本/一鍵建立推薦備份。打包前建議先關閉瀏覽器，避免書籤檔被鎖定；還原到新電腦對應 profile 後重開瀏覽器生效。", "plans"}},
+	{[]string{"quick access", "快速存取", "釘選", "跳躍清單"}, HelpResult{"Windows Quick Access 備份", "計畫編輯器按「＋ Quick Access 快速存取」加入釘選（AutomaticDestinations）與跳躍清單（CustomDestinations）整包備份，二進位格式不解析。還原後需關閉/重啟檔案總管才生效；釘選指向不存在的路徑會失效。", "plans"}},
 	{[]string{"共用碟滿", "空間不夠", "滿了", "裝不下"}, HelpResult{"共用碟滿了怎麼辦", "先確認新電腦已還原並寫 ACK，回舊電腦按「檢查 ACK」→「清理已確認船隻」騰出空間。不要手動刪共用碟上的封存包，ACK 前刪掉資料就沒了。船容量/緩衝可在設定調整。", "overview"}},
 	{[]string{"密碼放哪", "密碼忘記", "加密密碼", "密碼"}, HelpResult{"加密密碼放哪裡", "密碼只在打包/還原當下輸入，渡棧不保存、不進匯出檔。請把密碼記在密碼管理器或紙上；忘記密碼將無法還原加密包（憑證保險箱強制加密）。", "plans"}},
 	{[]string{"怎麼還原", "還原", "接收", "新電腦"}, HelpResult{"在新電腦還原", "新電腦開渡棧切「新電腦接收」→ 選共用碟 → 掃描船隻 → 選還原根目錄 → 看還原地圖預覽（較新檔預設不覆寫）→ 開始還原。成功後自動寫 ACK 回共用碟。", "receive"}},
@@ -233,28 +313,47 @@ func helpSearch(query string) []HelpResult {
 		}
 		return all
 	}
-	var out []HelpResult
-	for _, h := range helpIntents {
+	// Rank: keyword hits first (exact keyword beats substring), then
+	// title/body hits. Keeps "Quick Access" from surfacing every article
+	// that merely mentions it before the dedicated one.
+	type scored struct {
+		r     HelpResult
+		score int
+		idx   int
+	}
+	var hits []scored
+	for i, h := range helpIntents {
+		score := 0
 		for _, k := range h.Keywords {
-			if strings.Contains(q, strings.ToLower(k)) || strings.Contains(strings.ToLower(k), q) {
-				out = append(out, h.Result)
-				break
+			lk := strings.ToLower(k)
+			switch {
+			case q == lk:
+				score = max(score, 4)
+			case strings.Contains(q, lk):
+				score = max(score, 3)
+			case strings.Contains(lk, q):
+				score = max(score, 2)
 			}
 		}
-		if strings.Contains(strings.ToLower(h.Result.Title+h.Result.Body), q) {
-			found := false
-			for _, o := range out {
-				if o.Title == h.Result.Title {
-					found = true
-				}
-			}
-			if !found {
-				out = append(out, h.Result)
-			}
+		if score == 0 && strings.Contains(strings.ToLower(h.Result.Title+h.Result.Body), q) {
+			score = 1
+		}
+		if score > 0 {
+			hits = append(hits, scored{h.Result, score, i})
 		}
 	}
+	sort.SliceStable(hits, func(a, b int) bool {
+		if hits[a].score != hits[b].score {
+			return hits[a].score > hits[b].score
+		}
+		return hits[a].idx < hits[b].idx
+	})
+	var out []HelpResult
+	for _, h := range hits {
+		out = append(out, h.r)
+	}
 	if out == nil {
-		out = []HelpResult{{Title: "找不到完全對應的說明", Body: "試試關鍵字：共用碟滿了、密碼放哪、怎麼還原、ACK、太慢、救命模式。或先跑散落偵測雷達看資料在哪。", Target: "radar"}}
+		out = []HelpResult{{Title: "找不到完全對應的說明", Body: "試試關鍵字：快速建立備份、書籤、Quick Access、拖放沒反應、選檔案、第一船、共用碟滿了、ACK。或先跑散落偵測雷達看資料在哪。", Target: "radar"}}
 	}
 	return out
 }

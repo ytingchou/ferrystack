@@ -223,6 +223,28 @@ func ferryCall(method, argsJSON string) string {
 		a.save()
 		return okJSON(map[string]interface{}{"state": a.state})
 
+	case "quickSetupPreview":
+		a.mu.Lock()
+		preview := quickSetupPreview(a.state, homeDir())
+		a.mu.Unlock()
+		return okJSON(map[string]interface{}{"preview": preview})
+
+	case "quickSetupApply":
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		created, skipped := applyQuickSetup(a.state, homeDir())
+		a.save()
+		if created == nil {
+			created = []Plan{}
+		}
+		if skipped == nil {
+			skipped = []string{}
+		}
+		return okJSON(map[string]interface{}{
+			"state": a.state, "created": created, "skipped": skipped,
+			"preview": quickSetupPreview(a.state, homeDir()),
+		})
+
 	case "scanRadar":
 		jobID := a.jobs.start("scan", func(ctl *jobCtl) (interface{}, error) {
 			res, err := scanRadar(homeDir(), ctl)
@@ -520,9 +542,23 @@ func ferryCall(method, argsJSON string) string {
 		if a.state.Settings.SharedDir != "" {
 			free = freeSpaceMB(a.state.Settings.SharedDir)
 		}
+		event := getStr("event")
+		var detectedMissing []string
+		if event == "scanDone" {
+			for _, d := range detectedMissingFromPlans(a.state, homeDir()) {
+				detectedMissing = append(detectedMissing, d.Label)
+			}
+		}
+		largeRatio := -1.0
+		if raw, ok := args["largeRatio"]; ok {
+			_ = json.Unmarshal(raw, &largeRatio)
+		}
 		tip := evaluateCoach(a.state, coachContext{
-			Event: getStr("event"), SharedFreeMB: free,
+			Event: event, SharedFreeMB: free,
 			BatteryKnown: known, BatteryPct: pct, Charging: charging, Now: time.Now(),
+			PlanName: getStr("planName"), SourceCount: getInt("sourceCount"),
+			ManualPathAdds: getInt("manualPathAdds"), LargeRatio: largeRatio,
+			DetectedMissing: detectedMissing,
 		})
 		if tip != nil && a.coachLater[tip.ID] {
 			tip = nil

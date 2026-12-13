@@ -219,7 +219,7 @@ let S=null, INFO=null, page="overview", editing=null;
 const ui={recvShips:null,recvSel:null,recvPreview:null,radar:null,drill:null,
   sharedDirInput:"",restoreRoot:"",recvPassword:"",drillPassword:"",
   exportText:"",exportPath:"",importText:"",manifestText:"",manifestPath:"",manifestPlan:"",
-  settingsDraft:null,scannedSession:false,obStep:0};
+  settingsDraft:null,scannedSession:false,obStep:0,obPreview:null,manualPathAdds:0,quickPreview:null};
 const PAGES=[
   {id:"overview",ic:"⛴",t:"總覽渡船艙",sub:"船次、ETA、救命模式"},
   {id:"plans",ic:"🗂",t:"備份計畫",sub:"範本、打包、波次"},
@@ -252,9 +252,12 @@ async function refresh(){
   render();
 }
 function render(){renderTop();renderNav();renderPage();}
-function go(p){page=p;renderNav();renderPage();$("#content").scrollTop=0;}
+function go(p){page=p;renderNav();renderPage();$("#content").scrollTop=0;
+  if(p==="plans"&&S&&!(S.plans||[]).length)coach("plansPageEmpty");}
 function navigateTarget(t){
-  t=String(t||"").toLowerCase();
+  t=String(t||"");
+  if(t==="quickSetup"){openQuickSetup();return;}
+  t=t.toLowerCase();
   const map=[["overview",["overview","總覽","渡船艙","ship","home"]],["plans",["plan","計畫","打包","pack"]],
     ["radar",["radar","雷達","掃描","scan"]],["receive",["receive","recv","接收","還原","restore","ack"]],
     ["drill",["drill","演習","驗證","verify"]],["settings",["setting","設定","匯出","export","匯入"]]];
@@ -309,15 +312,19 @@ async function saveSettings(patch){
 /* ================= checklist inference ================= */
 function checklistItems(){
   const st=S.settings, ck=st.checklist||{};
-  const scanned=ui.scannedSession||ck.scanned||(S.history||[]).some(h=>/scan|radar/i.test(h.kind||"")||/雷達|掃描/.test(h.message||""));
+  const scanned=ui.scannedSession||ck.scanned||ck.scan||!!S.lastScan||(S.history||[]).some(h=>/scan|radar/i.test(h.kind||"")||/雷達|掃描/.test(h.message||""));
+  const plans=S.plans||[];
+  const hasRescue=plans.some(p=>p.template==="rescue"||p.name==="救命包");
+  const hasBrowser=plans.some(p=>p.template==="browser"||p.name==="瀏覽器與快速存取");
   const shipped=(S.ships||[]).some(s=>["loaded","awaiting_ack","acked","cleaned"].includes(s.status))||(S.packs||[]).some(p=>["loaded","acked","cleaned"].includes(p.status));
   const acked=(S.ships||[]).some(s=>["acked","cleaned"].includes(s.status))||(S.packs||[]).some(p=>["acked","cleaned"].includes(p.status));
   return [
     {done:!!st.role||!!ck.role,t:"選好這台電腦的角色",s:"舊電腦送出 / 新電腦接收，頂欄可隨時切換"},
-    {done:!!st.sharedDir||!!ck.sharedDir,t:"設定共用碟",s:"那顆只有 300MB 的共用空間，船會一艘艘停靠"},
-    {done:scanned,t:"跑一次散落偵測雷達",s:"先看清資料散落在哪、哪些會被遺漏"},
-    {done:(S.plans||[]).length>0,t:"建立第一個備份計畫",s:"從範本開始最快，救命包先救最重要的"},
-    {done:(S.packs||[]).length>0,t:"打包出第一個封存包",s:"單一 .ferrypack，防毒友善、防毒仍會掃描它本身"},
+    {done:!!st.sharedDir||!!ck.sharedDir,t:"確認 D 槽暫存與共用碟",s:"暫存盡量放 D 槽；共用碟是船停靠的渡口"},
+    {done:scanned,t:"跑一次散落偵測雷達",s:"先看清資料散落在哪、書籤與 Quick Access 在哪、哪些會被遺漏"},
+    {done:!!ck.quickSetup||(hasRescue&&hasBrowser),t:"一鍵建立推薦備份",s:"救命包 + 瀏覽器與快速存取，先預覽確認才建立"},
+    {done:plans.length>0,t:"確認計畫來源",s:"選資料夾 / 選檔案多選 / 拖放 / 一鍵加入書籤與 Quick Access"},
+    {done:(S.packs||[]).length>0,t:"打包第一船（Wave 0 必救）",s:"單一 .ferrypack，防毒友善、防毒仍會掃描它本身"},
     {done:shipped,t:"裝船送上共用碟",s:"一船一船來，不塞爆共用碟"},
     {done:acked,t:"收到 ACK 回執",s:"新電腦確認收到後，舊電腦才清理並裝下一船"}];
 }
@@ -372,6 +379,10 @@ function pageOverview(){
       '<div class="stat"><div class="v">'+fmtBytes(pendingBytes)+'</div><div class="k">還在岸上排隊</div></div>'+
       '<div class="stat"><div class="v" style="font-size:19px;padding-top:4px">'+eta+'</div><div class="k">預估還要多久（依實測船速）</div></div>'+
     '</div>'+
+    '<div class="card" style="border-color:var(--accent2)"><h2>⚡ 快速建立備份</h2>'+
+      '<p class="small muted" style="line-height:1.7;margin:0 0 12px">第一次用、或還沒建好計畫？一鍵預覽推薦組合：<b style="color:var(--text)">救命包</b>（桌面/文件/下載、VSCode 未存檔、書籤、Quick Access）+ <b style="color:var(--text)">瀏覽器與快速存取</b>，含第一船 Wave 0 估算。你確認後才建立計畫，不會偷偷打包或裝船。</p>'+
+      '<button id="quickSetupBtn" class="teal" onclick="openQuickSetup()">⚡ 一鍵建立推薦備份</button>'+
+      '<button style="margin-left:8px" onclick="openOnboarding()">↻ 新手引導</button></div>'+
     '<div class="card" style="border-color:var(--danger)"><h2>🚨 救命模式</h2>'+
       '<p class="small muted" style="line-height:1.7;margin:0 0 12px">電池快撐不住、時間不夠時按這個：用<b style="color:var(--text)">價值密度救命排序</b>，只先打包「最重要又最小」的那一波（文件、憑證、專案原始碼優先，影片大檔排後面），先讓最重要的資料上船。</p>'+
       '<button id="rescueBtn" class="teal rescueBtn" '+(firstEnabled?"":"disabled")+' onclick="rescueMode()">🚨 救命模式：先救最重要的'+
@@ -402,11 +413,13 @@ async function shipsRebuild(){
   }catch(e){toast(e.message,"err");}
 }
 async function shipLoad(id){
+  if(!S.settings.sharedDir){toast("還沒設定共用碟，船沒地方停。先到設定選共用碟資料夾。","warn");coach("shipLoadNoShared");return;}
   try{const res=await call("shipLoad",{shipId:id});
     startJob(res.jobId,{title:"⛴ 裝船中",coachEvent:"shipLoaded"});
   }catch(e){toast(e.message,"err");coach("shipLoadFailed");}
 }
 async function shipLoadNext(){
+  if(!S.settings.sharedDir){toast("還沒設定共用碟，船沒地方停。先到設定選共用碟資料夾。","warn");coach("shipLoadNoShared");return;}
   try{const res=await call("shipLoadNext",{});
     startJob(res.jobId,{title:"⛴ 裝下一船",coachEvent:"shipLoaded"});
   }catch(e){toast(e.message,"err");coach("shipLoadFailed");}
@@ -470,13 +483,14 @@ function pagePlans(){
       '<button class="small" onclick="showEviction(\''+escJs(p.id)+'\')">🗑 空間淘汰</button>'+
       '<button class="small" onclick="editPlan(\''+escJs(p.id)+'\')">✏ 編輯</button>'+
       '<button class="small" onclick="deletePlan(\''+escJs(p.id)+'\')">刪除</button></div></div>').join("")
-    :'<div class="empty">還沒有備份計畫。點上面任一範本，一鍵建立第一個。</div>';
+    :'<div class="empty">還沒有備份計畫。最快是按「⚡ 一鍵建立推薦備份」先預覽再建立，或點上面任一範本。</div>';
   return '<div class="page"><h1>🗂 備份計畫</h1>'+
     '<p class="pageSub">每個計畫決定「備什麼、多常備、最多佔多少空間」。打包時依<b style="color:var(--text)">價值密度救命排序</b>分波次：重要又小的先上船，大檔慢慢來。</p>'+
     '<div class="tplGrid">'+tpls.map(t=>'<button class="tpl" onclick="planFromTemplate(\''+t[0]+'\')">'+
       '<span class="ic">'+t[1]+'</span><div class="t">'+t[2]+'</div><div class="d">'+t[3]+'</div></button>').join("")+'</div>'+
     '<div class="row" style="margin-bottom:14px"><h2 class="grow" style="margin:0">我的計畫（依優先順序）</h2>'+
-      '<button class="teal" onclick="packAllFlow()">📦 全部打包</button></div>'+rows+
+      '<button id="quickSetupBtn" class="teal" onclick="openQuickSetup()">⚡ 一鍵建立推薦備份</button>'+
+      '<button onclick="packAllFlow()">📦 全部打包</button></div>'+rows+
     (editing?planEditorHtml():"")+
     '<div class="note"><b>防毒友善單包：</b>打包把上萬個小檔合成單一 .ferrypack，防毒只需掃一個檔案、複製也快得多；但防毒仍會掃描封存包本身，這是正常且必要的，我們不能也不應繞過防毒。鎖定中的檔案（例如開著的資料庫、郵件檔）可能打包失敗，請關閉相關程式後重試。</div></div>';
 }
@@ -506,12 +520,12 @@ function planEditorHtml(){
   '<h3>來源（資料夾與檔案都可）</h3>'+(srcs||'<div class="small muted" style="margin-bottom:8px">還沒有來源。選資料夾、選檔案、拖放，或用下面的一鍵加入。</div>')+
   '<div class="dropZone" id="dropZone">⬇ 把檔案或資料夾拖到這裡加入來源<br><span class="small">可一次拖多個；重複的會自動略過</span></div>'+
   '<div class="row"><input type="text" id="edNewSource" class="grow" placeholder="手動輸入路徑，例如 D:\\Projects 或 D:\\文件\\報告.docx" style="min-width:240px">'+
-    '<button onclick="edAddManualSource()">加入路徑</button><button onclick="edPickSource()">📁 選資料夾…</button>'+
-    '<button onclick="edPickFiles()">🗂 選檔案（可多選）…</button></div>'+
+    '<button onclick="edAddManualSource()">加入路徑</button><button id="pickFolderBtn" onclick="edPickSource()">📁 選資料夾…</button>'+
+    '<button id="pickFilesBtn" onclick="edPickFiles()">🗂 選檔案（可多選）…</button></div>'+
   '<div class="row" style="margin-top:8px"><span class="small muted">一鍵加入：</span>'+
-    '<button class="small" onclick="edAddDetected(\'chrome\')">＋ Chrome 書籤</button>'+
-    '<button class="small" onclick="edAddDetected(\'edge\')">＋ Edge 書籤</button>'+
-    '<button class="small" onclick="edAddDetected(\'quickaccess\')">＋ Quick Access 快速存取</button></div>'+
+    '<button class="small" id="addChromeBtn" onclick="edAddDetected(\'chrome\')">＋ Chrome 書籤</button>'+
+    '<button class="small" id="addEdgeBtn" onclick="edAddDetected(\'edge\')">＋ Edge 書籤</button>'+
+    '<button class="small" id="addQuickAccessBtn" onclick="edAddDetected(\'quickaccess\')">＋ Quick Access 快速存取</button></div>'+
   '<div class="small muted" style="margin-top:6px;line-height:1.7">書籤會偵測所有 profile（含 Bookmarks.bak）；Quick Access 是釘選與跳躍清單的二進位資料，整包備份、不解析內容，還原後需關閉/重啟檔案總管才生效，釘選指向不存在的路徑會失效。</div>'+
   '<h3>排除樣式（一行一個，例如 *.tmp、node_modules、*.iso）</h3>'+
   '<textarea style="min-height:80px" oninput="editing._excludesText=this.value" placeholder="*.tmp&#10;node_modules">'+esc(p._excludesText!=null?p._excludesText:(p.excludes||[]).join("\n"))+'</textarea>'+
@@ -542,6 +556,8 @@ async function savePlan(){
   delete p._excludesText;
   if(p.template==="vault")p.encrypt=true;
   if(!p.name||!p.name.trim()){toast("計畫名稱不能空白，取個好認的名字吧。","warn");return;}
+  if(!(p.sources||[]).length){toast("這個計畫還沒有來源，先加一個資料夾、檔案、書籤或 Quick Access 再儲存。","warn");
+    coach("planSaveNoSources",{planName:p.name,sourceCount:0});return;}
   try{const res=await call("planUpsert",{plan:p});if(res.state)S=res.state;
     editing=null;await refresh();toast("計畫已儲存。");coach("planSaved");
   }catch(e){toast(e.message,"err");}
@@ -600,7 +616,8 @@ function ensureSourceKinds(paths){
 function edRemoveSource(i){editing.sources.splice(i,1);renderPage();}
 function edAddManualSource(){
   const v=$("#edNewSource").value.trim();if(!v){toast("先輸入一個路徑，或按「選資料夾」/「選檔案」。","warn");return;}
-  addSources([v]);
+  const added=addSources([v]);
+  if(added){ui.manualPathAdds++;if(ui.manualPathAdds>=3)coach("manualPathRepeated",{manualPathAdds:ui.manualPathAdds});}
 }
 async function edPickSource(){
   try{const res=await call("pickFolder",{title:"選擇要備份的資料夾"});
@@ -678,6 +695,8 @@ async function packById(id){
   const p=(S.plans||[]).find(x=>x.id===id);if(p)await packFlow(p,false);
 }
 async function packFlow(plan,rescueOnly){
+  if(!(plan.sources||[]).length){toast("計畫「"+plan.name+"」還沒有來源，先編輯計畫加入資料夾、檔案、書籤或 Quick Access。","warn");
+    coach("planPackNoSources",{planName:plan.name,sourceCount:0});go("plans");return;}
   let password="";
   if(plan.encrypt){
     password=await askPassword(rescueOnly?"🚨 救命模式需要密碼":"🔒 加密打包",
@@ -721,7 +740,9 @@ async function showWaves(id){
       '<p class="small muted" style="line-height:1.7">總大小 '+fmtBytes(res.totalSize)+'。越前面的波次越重要、越先上船；救命模式只打包第一波。</p>'+
       waveHtml+omitHtml+
       '<div class="modalFoot"><button class="primary" onclick="closeModal()">知道了</button></div>',true);
-    coach("wavesViewed");
+    const totalW=waves.reduce((a,w)=>a+(w.totalSize||0),0);
+    const largeRatio=totalW>0?((waves[2]?waves[2].totalSize:0)/totalW):0;
+    coach("wavesViewed",{largeRatio});
   }catch(e){closeModal();toast(e.message,"err");}
 }
 async function showEviction(id){
@@ -1177,10 +1198,10 @@ function dismissJob(id){jobs.delete(id);renderJobs();}
 
 /* ================= coach & help ================= */
 let coachQueue=[],coachShowing=null;
-async function coach(event){
+async function coach(event,extra){
   if(!S||!S.settings.coachEnabled)return;
   try{
-    const res=await call("coachCheck",{event});
+    const res=await call("coachCheck",Object.assign({event},extra||{}));
     if(res.tip){coachQueue.push(res.tip);showNextCoach();}
   }catch(e){/* 教練失敗不打擾使用者 */}
 }
@@ -1188,7 +1209,7 @@ function showNextCoach(){
   if(coachShowing||!coachQueue.length)return;
   const tip=coachQueue.shift();coachShowing=tip;
   const card=$("#coachCard");
-  card.innerHTML='<div class="because">💡 情境教練'+(tip.because?" · 因為你剛剛"+esc(tip.because):"")+'</div>'+
+  card.innerHTML='<div class="because">💡 情境教練'+(tip.because?" · "+esc(tip.because):"")+'</div>'+
     '<h3>'+esc(tip.title||"小提示")+'</h3><p>'+esc(tip.body||"")+'</p>'+
     '<div class="row" style="justify-content:flex-end">'+
     '<button class="small ghost" onclick="coachAct(\'never\')">不要再提醒</button>'+
@@ -1201,14 +1222,17 @@ async function coachAct(action){
   $("#coachCard").classList.remove("show");
   if(tip){
     try{await call("coachFeedback",{tipId:tip.id,action});}catch(e){}
-    if(action==="try"&&tip.actionTarget)navigateTarget(tip.actionTarget);
+    if(action==="try"&&tip.actionTarget){
+      if(tip.actionTarget==="quickSetup")openQuickSetup();
+      else navigateTarget(tip.actionTarget);
+    }
   }
   showNextCoach();
 }
 let helpTimer=null;
 function openHelp(){
   openModal('<h2>🆘 我卡住了</h2>'+
-    '<p class="small muted" style="line-height:1.7">輸入你遇到的狀況或想做的事，例如「共用碟滿了」「密碼」「ACK」「還原衝突」。點結果會直接帶你到對應頁面。</p>'+
+    '<p class="small muted" style="line-height:1.7">輸入你遇到的狀況或想做的事，例如「快速建立備份」「書籤」「Quick Access」「拖放沒反應」「選檔案」「第一船」「ACK」。點結果會直接帶你到對應功能。</p>'+
     '<input type="text" id="helpInput" style="width:100%" placeholder="搜尋說明…（F1 隨時開啟）" oninput="helpSearchDebounced(this.value)">'+
     '<div id="helpResults" style="margin-top:14px"><div class="empty">開始輸入就會即時搜尋。</div></div>'+
     '<div class="modalFoot"><button onclick="closeModal()">關閉</button></div>');
@@ -1235,59 +1259,150 @@ document.addEventListener("keydown",e=>{
   if(e.key==="Escape"){closeModal();endSpotlight();}
 });
 
-/* ================= onboarding ================= */
-function openOnboarding(){ui.obStep=0;renderOnboarding();}
+
+/* ================= quick setup: 一鍵建立推薦備份 ================= */
+function quickPreviewHtml(pv){
+  if(!pv)return '<div class="empty">正在偵測書籤、Quick Access 與第一船內容…</div>';
+  const planRows=(pv.plans||[]).map(pl=>
+    '<div class="srcItem"><span class="ic">'+(pl.exists?"✅":"➕")+'</span><div class="grow">'+
+    '<b>'+esc(pl.name)+'</b> <span class="badge '+(pl.exists?"green":"blue")+'">'+(pl.exists?"已有計畫，不重複建":"將建立")+'</span>'+
+    '<div class="small muted" style="line-height:1.6;margin-top:3px">'+esc(pl.reason||"")+'</div>'+
+    '<div class="small muted mono">'+(pl.sources||[]).map(esc).join("<br>")+'</div></div></div>').join("");
+  const det=(pv.detected||[]);
+  const fs=pv.firstShip||{};
+  const top=(fs.topFiles||[]).map(f=>'<tr><td class="mono">'+esc(f.rel||f.path)+'</td><td style="white-space:nowrap">'+fmtBytes(f.size)+'</td><td class="small muted">'+esc(f.reason||"")+'</td></tr>').join("");
+  return '<h3>將建立 / 已有的計畫</h3>'+planRows+
+    '<h3>偵測到的書籤與 Quick Access</h3>'+
+    (det.length?'<div class="tableWrap"><table><tr><th>項目</th><th>大小</th><th>路徑</th></tr>'+
+      det.map(d=>'<tr><td><b>'+esc(d.label)+'</b></td><td style="white-space:nowrap">'+fmtBytes(d.size)+'</td><td class="mono small">'+esc(d.path)+'</td></tr>').join("")+'</table></div>'
+      :'<div class="note">沒有偵測到 Chrome/Edge 書籤或 Quick Access 資料（可能未安裝瀏覽器或尚未釘選）。救命包仍會包含桌面/文件/下載與 VSCode 未存檔備份。</div>')+
+    '<h3>⛴ 第一船預覽（Wave 0 必救）</h3>'+
+    '<div class="statGrid"><div class="stat"><div class="v">'+esc(fs.wave0Files||0)+'</div><div class="k">第一船檔案數</div></div>'+
+    '<div class="stat"><div class="v">'+fmtBytes(fs.wave0Size)+'</div><div class="k">第一船大小（可用 '+fmtBytes(fs.usableBytes)+'）</div></div>'+
+    '<div class="stat"><div class="v">'+fmtBytes(fs.totalSize)+'</div><div class="k">救命包總大小 · '+esc(fs.totalFiles||0)+' 檔</div></div>'+
+    '<div class="stat"><div class="v">'+esc(fs.estimatedShips||0)+'</div><div class="k">預估總船次</div></div></div>'+
+    (top?'<div class="tableWrap"><table><tr><th>第一船優先檔案</th><th>大小</th><th>為什麼先走</th></tr>'+top+'</table></div>':"")+
+    '<div class="note">'+(pv.sharedDirSet?"共用碟已設定，建好計畫後打包第一船就能裝船。":"<b>共用碟尚未設定</b>：計畫可以先建好，打包前記得選共用碟。")+
+    ' 這一步只建立計畫設定，<b>不會打包、不會裝船</b>；打包與裝船都由你確認後按。</div>';
+}
+async function openQuickSetup(){
+  openModal('<h2>⚡ 一鍵建立推薦備份</h2><p class="small muted" style="line-height:1.75">先預覽、你確認才建立。救命包先救最重要的，瀏覽器與快速存取計畫專門守住書籤與釘選。</p><div id="quickBody">'+quickPreviewHtml(null)+'</div>',true);
+  try{
+    const res=await call("quickSetupPreview",{});
+    ui.quickPreview=res.preview;
+    const body=$("#quickBody");if(!body)return;
+    body.innerHTML=quickPreviewHtml(res.preview)+
+      '<div class="modalFoot"><button onclick="closeModal()">稍後再說</button>'+
+      (res.preview.toCreate>0
+        ?'<button class="teal" onclick="applyQuickSetup()">✅ 建立推薦計畫（'+res.preview.toCreate+' 個）</button>'
+        :'<button class="teal" onclick="quickSetupPackRescue()">📦 打包救命包第一船</button>')+'</div>';
+  }catch(e){
+    const body=$("#quickBody");if(body)body.innerHTML='<div class="note">'+esc(e.message)+'</div><div class="modalFoot"><button onclick="closeModal()">關閉</button></div>';
+  }
+}
+async function applyQuickSetup(){
+  try{
+    const res=await call("quickSetupApply",{});
+    if(res.state)S=res.state;
+    ui.quickPreview=res.preview;
+    await refresh();
+    const created=(res.created||[]).map(p=>p.name).join("、");
+    const skipped=(res.skipped||[]).length;
+    openModal('<h2>✅ 推薦計畫已建立</h2>'+
+      '<p style="line-height:1.85">'+(created?("已建立：<b>"+esc(created)+"</b>。"):"沒有新建計畫。")+
+      (skipped?(" 已有 "+skipped+" 個同範本/同名計畫，沒有重複建立。"):"")+
+      '<br>下一步建議：先看第一船波次，確認沒問題就打包救命包（Wave 0 必救先上船）。</p>'+
+      quickPreviewHtml(res.preview)+
+      '<div class="modalFoot"><button onclick="closeModal();go(\'plans\')">去看計畫</button>'+
+      '<button onclick="quickSetupWaves()">🌊 預覽第一船波次</button>'+
+      '<button class="teal" onclick="quickSetupPackRescue()">📦 打包救命包第一船</button></div>',true);
+    coach("quickSetupDone");
+  }catch(e){toast(e.message,"err");}
+}
+function rescuePlan(){return (S.plans||[]).find(p=>p.template==="rescue"||p.name==="救命包");}
+async function quickSetupWaves(){
+  const p=rescuePlan();closeModal();
+  if(p)await showWaves(p.id);else{toast("還沒有救命包計畫，先一鍵建立推薦備份。","warn");openQuickSetup();}
+}
+async function quickSetupPackRescue(){
+  const p=rescuePlan();closeModal();
+  if(!p){toast("還沒有救命包計畫，先一鍵建立推薦備份。","warn");openQuickSetup();return;}
+  go("overview");await packFlow(p,true);
+}
+
+/* ================= onboarding: 快速建立備份主線 ================= */
+function openOnboarding(){ui.obStep=0;ui.obPreview=null;renderOnboarding();}
 function obDots(step){
-  return '<div class="obDots">'+[0,1,2,3,4].map(i=>'<div class="'+(i<=step?"on":"")+'"></div>').join("")+'</div>';
+  return '<div class="obDots">'+[0,1,2,3,4,5].map(i=>'<div class="'+(i<=step?"on":"")+'"></div>').join("")+'</div>';
+}
+function obFoot(step,nextLabel,nextFn,extra){
+  return '<div class="modalFoot"><button class="ghost" onclick="obSkipAll()">跳過引導</button>'+
+    (step>0?'<button onclick="ui.obStep='+(step-1)+';renderOnboarding()">上一步</button>':"")+
+    (extra||"")+
+    '<button class="primary" onclick="'+nextFn+'">'+nextLabel+'</button></div>';
 }
 function renderOnboarding(){
-  const step=ui.obStep, st=S.settings;
+  const step=ui.obStep, st=S.settings, receiver=st.role==="receiver";
   let body="";
   if(step===0){
     body='<h2>⚓ 歡迎搭乘渡棧 FerryStack</h2>'+obDots(0)+
-      '<p style="line-height:1.85;color:var(--muted)">舊筆電電池壞了、資料散落各處、共用碟只有 300MB、防毒讓複製小檔慢到哭——渡棧就是為這個情境設計的：打包成單一封存包，一船一船渡到新電腦，收到 ACK 才清理。</p>'+
+      '<p style="line-height:1.85;color:var(--muted)">目標很簡單：<b style="color:var(--text)">快速建立第一份備份，先讓最重要的資料上船</b>。舊筆電電池壞了、資料散落、共用碟只有 300MB、防毒讓小檔複製超慢——渡棧打包成單一封存包，一船一船渡，收到 ACK 才清理。</p>'+
       '<p style="line-height:1.8"><b>先選這台電腦的角色：</b></p>'+
       '<div class="bigChoice">'+
-      '<button class="'+(st.role!=="receiver"?"on":"")+'" onclick="obSetRole(\'sender\')"><span class="ic">📤</span><b>舊電腦送出</b><br><span class="muted small">打包、裝船、等 ACK</span></button>'+
-      '<button class="'+(st.role==="receiver"?"on":"")+'" onclick="obSetRole(\'receiver\')"><span class="ic">📥</span><b>新電腦接收</b><br><span class="muted small">接船、驗證、還原</span></button></div>'+
-      '<div class="modalFoot"><button class="ghost" onclick="obSkipAll()">跳過引導</button>'+
-      '<button class="primary" onclick="ui.obStep=1;renderOnboarding()">下一步</button></div>';
+      '<button class="'+(!receiver?"on":"")+'" onclick="obSetRole(\'sender\')"><span class="ic">📤</span><b>舊電腦送出</b><br><span class="muted small">快速建立備份、打包、裝船</span></button>'+
+      '<button class="'+(receiver?"on":"")+'" onclick="obSetRole(\'receiver\')"><span class="ic">📥</span><b>新電腦接收</b><br><span class="muted small">接船、驗證、還原、寫 ACK</span></button></div>'+
+      obFoot(0,"下一步：確認暫存與共用碟","ui.obStep=1;renderOnboarding()");
   }else if(step===1){
-    body='<h2>📦 打包暫存放在這裡</h2>'+obDots(1)+
-      '<p style="line-height:1.85;color:var(--muted)">封存包會先在暫存位置打包好，再裝船上共用碟。渡棧盡量把暫存放在 D 槽，不佔快爆的 C 槽。</p>'+
-      '<div class="card" style="margin:14px 0"><div class="small muted">暫存位置（dataDir）</div>'+
+    body='<h2>📦 確認 D 槽暫存與共用碟</h2>'+obDots(1)+
+      '<p style="line-height:1.85;color:var(--muted)">封存包先在暫存位置打包好，再裝船上共用碟。暫存盡量放 D 槽，不佔 C 槽；共用碟是新舊電腦共同的渡口，兩邊要選同一個。</p>'+
+      '<div class="card" style="margin:14px 0"><div class="small muted">打包暫存（dataDir）</div>'+
       '<div class="mono" style="font-size:14px;margin:5px 0">'+esc(INFO.dataDir||"—")+'</div>'+
       '<div class="small muted">'+esc(INFO.dataDirNote||"")+'</div></div>'+
-      '<div class="modalFoot"><button class="ghost" onclick="obSkipAll()">跳過引導</button>'+
-      '<button onclick="ui.obStep=0;renderOnboarding()">上一步</button>'+
-      '<button class="primary" onclick="ui.obStep=2;renderOnboarding()">確認，下一步</button></div>';
-  }else if(step===2){
-    body='<h2>💾 選共用碟</h2>'+obDots(2)+
-      '<p style="line-height:1.85;color:var(--muted)">船隻會停靠在共用碟上，新舊電腦都要選同一個位置。每船上限目前是 '+esc(st.shipCapacityMB||280)+' MB（共用碟 300MB 時剛剛好）。</p>'+
-      '<div class="row" style="margin:14px 0"><input type="text" id="obShared" class="grow" value="'+esc(st.sharedDir||"")+'" placeholder="例如 E:\\ 或 \\\\NAS\\share">'+
+      '<label>共用碟資料夾</label><div class="row"><input type="text" id="obShared" class="grow" value="'+esc(st.sharedDir||"")+'" placeholder="例如 E:\\ 或 \\\\NAS\\share">'+
       '<button onclick="obPickShared()">📁 選資料夾…</button></div>'+
-      '<div class="modalFoot"><button class="ghost" onclick="obSkipAll()">跳過引導</button>'+
-      '<button onclick="ui.obStep=1;renderOnboarding()">上一步</button>'+
-      '<button onclick="ui.obStep=3;renderOnboarding()">稍後再設</button>'+
-      '<button class="primary" onclick="obSaveShared()">儲存，下一步</button></div>';
-  }else if(step===3){
-    body='<h2>📡 先掃描散落的資料</h2>'+obDots(3)+
-      '<p style="line-height:1.85;color:var(--muted)">散落偵測雷達會看清資料散落在哪、哪些敏感、哪些會被遺漏（遺漏保險會明講）。掃描只讀清單，不動你的檔案。</p>'+
+      '<div class="small muted" style="margin-top:8px">每船可用約 '+esc(Math.max(0,(st.shipCapacityMB||300)-(st.bufferMB||20)))+' MB（共用碟 '+(st.shipCapacityMB||300)+' MB 扣緩衝）。還沒接上共用碟也可以先跳過這步，計畫照樣能建。</div>'+
+      obFoot(1,"儲存，下一步：掃描","obSaveShared()",
+        '<button onclick="ui.obStep=2;renderOnboarding()">稍後再設共用碟</button>');
+  }else if(step===2){
+    body='<h2>📡 一鍵掃描散落的資料</h2>'+obDots(2)+
+      '<p style="line-height:1.85;color:var(--muted)">散落偵測雷達看清桌面/文件/下載、VSCode 未存檔、Chrome/Edge 所有 profile 書籤、Quick Access 釘選在哪，哪些敏感、哪些會被遺漏（遺漏保險明講）。掃描只讀清單，不動檔案。</p>'+
       '<div class="row" style="margin:14px 0"><button class="teal" onclick="obScan()">📡 開始掃描（背景進行）</button>'+
-      '<span class="small muted">掃描進度會出現在畫面下方，可以先繼續下一步。</span></div>'+
-      '<div class="modalFoot"><button class="ghost" onclick="obSkipAll()">跳過引導</button>'+
-      '<button onclick="ui.obStep=2;renderOnboarding()">上一步</button>'+
-      '<button class="primary" onclick="ui.obStep=4;renderOnboarding()">下一步</button></div>';
+      '<span class="small muted">掃描時可以先進下一步建立推薦備份，不用等。</span></div>'+
+      (S.lastScan?'<div class="note">上次掃描：'+esc(S.lastScan.totalFiles||0)+' 個檔案、'+fmtBytes(S.lastScan.totalSize)+'，敏感 '+esc(S.lastScan.sensitiveCount||0)+' 項。</div>':"")+
+      obFoot(2,"下一步：一鍵建立推薦備份","ui.obStep=3;renderOnboarding();obLoadPreview()",
+        '<button onclick="ui.obStep=3;renderOnboarding();obLoadPreview()">跳過掃描</button>');
+  }else if(step===3){
+    if(receiver){
+      body='<h2>📥 新電腦接收準備</h2>'+obDots(3)+
+        '<p style="line-height:1.85;color:var(--muted)">這台是接收端，不用建備份計畫。流程：接上共用碟 → 掃描船隻 → 驗證完整性 → 看還原地圖 → 還原 → 自動寫 ACK 回執。舊電腦讀到 ACK 才會清理並裝下一船。</p>'+
+        obFoot(3,"完成引導，去接收還原","obFinish(false)");
+    }else{
+      body='<h2>⚡ 一鍵建立推薦備份</h2>'+obDots(3)+
+        '<p style="line-height:1.85;color:var(--muted)">先預覽、你確認才建立：<b style="color:var(--text)">救命包</b>（含書籤與 Quick Access）+ <b style="color:var(--text)">瀏覽器與快速存取</b>。已有同範本/同名計畫不重複建；這一步不打包、不裝船。</p>'+
+        '<div id="obQuickBody">'+quickPreviewHtml(ui.obPreview)+'</div>'+
+        '<div class="modalFoot"><button class="ghost" onclick="obSkipAll()">跳過引導</button>'+
+        '<button onclick="ui.obStep=2;renderOnboarding()">上一步</button>'+
+        '<button onclick="ui.obStep=4;renderOnboarding()">稍後再建</button>'+
+        '<button class="teal" id="obApplyBtn" onclick="obApplyQuick()">✅ 建立推薦計畫</button></div>';
+    }
+  }else if(step===4){
+    const pv=ui.obPreview, fs=pv?pv.firstShip||{}:{};
+    body='<h2>⛴ 預覽第一船（Wave 0 必救）</h2>'+obDots(4)+
+      '<p style="line-height:1.85;color:var(--muted)">第一船先送價值密度最高的小而重要檔案。'+
+      (pv?('預估第一船 <b style="color:var(--text)">'+esc(fs.wave0Files||0)+' 個檔案、'+fmtBytes(fs.wave0Size)+'</b>，救命包總共約 '+esc(fs.estimatedShips||0)+' 船。')
+         :"建立推薦計畫後，這裡會顯示第一船檔案數、大小與總船次估算。")+'</p>'+
+      (pv?quickPreviewHtml(pv):'<div class="note">尚未載入預覽。可以回上一步一鍵建立，或完成引導後在總覽按「⚡ 一鍵建立推薦備份」。</div>')+
+      obFoot(4,"下一步：打包第一船","ui.obStep=5;renderOnboarding()",
+        '<button onclick="obWaves()">🌊 看完整波次</button>');
   }else{
-    body='<h2>🗂 建立第一個備份計畫</h2>'+obDots(4)+
-      '<p style="line-height:1.85;color:var(--muted)">選一個範本一鍵建立。時間緊迫就選救命包；有帳號密碼要搬，選憑證保險箱（強制加密）。</p>'+
-      '<div class="tplGrid" style="margin-top:14px">'+
-      [["rescue","🚨","救命包"],["work","💼","工作專案"],["media","🖼","照片與媒體"],["vault","🔐","憑證保險箱"],["custom","✏","自訂"]]
-        .map(t=>'<button class="tpl" onclick="obCreatePlan(\''+t[0]+'\')"><span class="ic">'+t[1]+'</span><div class="t">'+t[2]+'</div></button>').join("")+
-      '</div>'+
-      '<div class="modalFoot"><button class="ghost" onclick="obFinish(false)">稍後再建，完成引導</button></div>';
+    body='<h2>📦 打包第一船，準備出發</h2>'+obDots(5)+
+      '<p style="line-height:1.85;color:var(--muted)">最後一步由你按：打包救命包第一船（Wave 0）。打包在 D 槽暫存進行，可暫停/取消；完成後到總覽渡船艙「裝下一船」，到新電腦還原並等 ACK 回來。</p>'+
+      '<div class="note">卡住時按 <b>F1「我卡住了」</b>搜尋「快速建立備份」「拖放沒反應」「第一船」；情境教練只會在你動作後真的卡住時提示，絕不開程式就廣播。</div>'+
+      '<div class="modalFoot"><button class="ghost" onclick="obFinish(false)">稍後再打包，完成引導</button>'+
+      '<button onclick="ui.obStep=4;renderOnboarding()">上一步</button>'+
+      '<button class="teal" onclick="obPackFirst()">📦 打包救命包第一船</button></div>';
   }
-  openModal(body);
+  openModal(body,step>=3);
 }
 async function obSetRole(role){
   try{const res=await call("setRole",{role});if(res.state)S=res.state;renderTop();renderOnboarding();}
@@ -1301,42 +1416,78 @@ async function obPickShared(){
 async function obSaveShared(){
   const v=($("#obShared")?$("#obShared").value:"").trim();
   if(v){try{await saveSettings({sharedDir:v});ui.sharedDirInput=v;}catch(e){toast(e.message,"err");return;}}
-  ui.obStep=3;renderOnboarding();
+  ui.obStep=2;renderOnboarding();
 }
 function obScan(){
-  startScan();toast("雷達掃描已在背景開始，進度在畫面下方。");
+  startScan();toast("雷達掃描已在背景開始，進度在畫面下方；可以先進下一步。");
 }
-async function obCreatePlan(tpl){
-  await obFinish(true);
-  await planFromTemplate(tpl);
+async function obLoadPreview(){
+  try{
+    const res=await call("quickSetupPreview",{});
+    ui.obPreview=res.preview;ui.quickPreview=res.preview;
+    const body=$("#obQuickBody");if(body)body.innerHTML=quickPreviewHtml(res.preview);
+    const btn=$("#obApplyBtn");
+    if(btn&&res.preview.toCreate===0)btn.textContent="✅ 推薦計畫已齊全，下一步";
+  }catch(e){toast(e.message,"err");}
+}
+async function obApplyQuick(){
+  try{
+    const res=await call("quickSetupApply",{});
+    if(res.state)S=res.state;
+    ui.obPreview=res.preview;ui.quickPreview=res.preview;
+    await refresh();
+    const created=(res.created||[]).map(p=>p.name).join("、");
+    toast(created?("已建立推薦計畫："+created):"推薦計畫已齊全，沒有重複建立。");
+    ui.obStep=4;renderOnboarding();
+  }catch(e){toast(e.message,"err");}
+}
+async function obWaves(){
+  const p=rescuePlan();
+  if(!p){toast("還沒有救命包計畫，先回上一步一鍵建立。","warn");ui.obStep=3;renderOnboarding();obLoadPreview();return;}
+  await obFinish(true);await showWaves(p.id);
+}
+async function obPackFirst(){
+  const p=rescuePlan();
+  if(!p){toast("還沒有救命包計畫，先回上一步一鍵建立推薦備份。","warn");ui.obStep=3;renderOnboarding();obLoadPreview();return;}
+  await obFinish(true);go("overview");await packFlow(p,true);
 }
 async function obSkipAll(){await obFinish(false);}
-async function obFinish(thenPlan){
+async function obFinish(thenAction){
   try{await saveSettings({onboarded:true});}catch(e){}
   closeModal();await refresh().catch(()=>{});
-  if(!thenPlan){
+  if(!thenAction){
     page=S.settings.role==="receiver"?"receive":"overview";render();
-    toast("引導完成。卡住時按 F1「我卡住了」，教練也會在你動作後適時提示。");
+    toast("引導完成。總覽有「⚡ 一鍵建立推薦備份」，卡住按 F1「我卡住了」。");
     startSpotlight();
   }
 }
 
 /* ================= spotlight tour ================= */
 const SPOT_STEPS=[
-  {sel:"#roleSwitch",t:"先確認角色",b:"這台是舊電腦（送出）還是新電腦（接收）？角色決定預設頁面與工作節奏，隨時可切換。"},
-  {sel:"#nav-radar",t:"散落偵測雷達",b:"先掃一次，看清資料散落在哪、哪些會被遺漏。遺漏保險會明講哪些沒備份、為什麼。"},
-  {sel:"#nav-plans",t:"備份計畫",b:"用範本一鍵建計畫，價值密度救命排序決定誰先上船：重要又小的先走，大檔慢慢來。"},
-  {sel:"#rescueBtn",t:"救命模式",b:"電池快撐不住時按這顆：只打包最重要的一波，先讓救命資料上船。"},
-  {sel:"#nav-receive",t:"接收還原",b:"新電腦在這裡接船：驗證完整性、看還原地圖確認衝突、還原後自動寫 ACK 回執。"},
-  {sel:"#helpBtn",t:"我卡住了（F1）",b:"任何時候卡住按 F1 搜尋說明；情境教練只會在你動作後真的需要時提示，絕不開程式就廣播。"}];
+  {page:"overview",sel:"#roleSwitch",t:"先確認角色",b:"這台是舊電腦（送出）還是新電腦（接收）？角色決定預設頁面與工作節奏，隨時可切換。"},
+  {page:"overview",sel:"#quickSetupBtn",t:"⚡ 一鍵建立推薦備份",b:"快速建立備份的主入口：先預覽救命包（含書籤/Quick Access）、瀏覽器與快速存取計畫與第一船估算，你確認後才建立。"},
+  {page:"overview",sel:"#rescueBtn",t:"救命模式",b:"電池快撐不住時按這顆：只打包 Wave 0 必救，先讓最重要的資料上船。"},
+  {page:"radar",sel:"#nav-radar",t:"散落偵測雷達",b:"先掃一次，看清資料散落在哪、書籤與 Quick Access 在哪、哪些會被遺漏。"},
+  {page:"plans",sel:"#quickSetupBtn",t:"計畫頁也能快速建立",b:"還沒有計畫時不用從零想來源，一鍵建立推薦備份；已有同範本/同名計畫不會重複建。"},
+  {page:"plans",sel:"#dropZone",t:"拖放加入來源",b:"把檔案或資料夾直接拖進虛線區加入計畫，可一次拖多個；重複來源自動略過。",openEditor:true},
+  {page:"plans",sel:"#pickFilesBtn",t:"選檔案（可多選）",b:"用 Windows 對話框 Ctrl/Shift 一次挑多個檔案；旁邊還有選資料夾。來源清單以 📁/🗂 標示。",openEditor:true},
+  {page:"plans",sel:"#addChromeBtn",t:"一鍵加入書籤與 Quick Access",b:"＋ Chrome 書籤 / ＋ Edge 書籤 / ＋ Quick Access 自動偵測實際路徑加入，不用自己找 AppData。",openEditor:true},
+  {page:"receive",sel:"#nav-receive",t:"接收還原",b:"新電腦在這裡接船：驗證完整性、看還原地圖確認衝突、還原後自動寫 ACK 回執。"},
+  {page:"overview",sel:"#helpBtn",t:"我卡住了（F1）",b:"搜尋「快速建立備份」「拖放沒反應」「第一船」等說明；情境教練只在你動作後真的卡住時提示。"}];
 let spotIdx=-1;
 function startSpotlight(){
-  page="overview";render();spotIdx=0;showSpot();
+  spotIdx=0;showSpot();
 }
 function showSpot(){
   const spot=$("#spot"),card=$("#spotCard");
   if(spotIdx<0||spotIdx>=SPOT_STEPS.length){endSpotlight();return;}
-  const step=SPOT_STEPS[spotIdx],el=$(step.sel);
+  const step=SPOT_STEPS[spotIdx];
+  if(step.page&&page!==step.page){page=step.page;renderNav();renderPage();}
+  if(step.openEditor&&!editing){
+    const first=(S.plans||[])[0];
+    if(first){editing=clone(first);editing._excludesText=(first.excludes||[]).join("\n");renderPage();}
+  }
+  const el=$(step.sel);
   if(!el){spotIdx++;showSpot();return;}
   el.scrollIntoView({block:"nearest"});
   const r=el.getBoundingClientRect(),pad=7;

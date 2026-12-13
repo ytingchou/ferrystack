@@ -1,6 +1,6 @@
 package main
 
-// 渡棧 FerryStack v0.1.1 — core types.
+// 渡棧 FerryStack v0.1.2 — core types.
 // Platform-independent: everything in this file (and scan/pack/ferry/coach)
 // runs and is unit-tested on Linux; only main.go/win32.go are Windows-only.
 
@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const version = "0.1.1"
+const version = "0.1.2"
 
 type Settings struct {
 	Role           string          `json:"role"` // sender | receiver
