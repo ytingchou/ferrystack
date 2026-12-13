@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -205,8 +206,14 @@ func (st *State) shipByID(id string) *Ship {
 	return nil
 }
 
+// idCounter guarantees uniqueness within a process even when many IDs are
+// minted in the same instant. Windows' clock granularity (~15ms) made
+// UnixNano-only IDs collide for ships/packs created back-to-back, which
+// broke loadShip (second ship looked like the first, already awaiting ACK).
+var idCounter atomic.Uint64
+
 func newID(prefix string) string {
-	return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
+	return fmt.Sprintf("%s-%d-%d", prefix, time.Now().UnixNano(), idCounter.Add(1))
 }
 
 func nextDue(freq string, from time.Time) string {

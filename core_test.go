@@ -493,3 +493,17 @@ func TestScanRadar(t *testing.T) {
 		t.Fatal("duplicate big file not detected")
 	}
 }
+
+// Regression: Windows clock granularity made UnixNano-only IDs collide when
+// several ships/packs were created back-to-back (v0.1.0 workflow failure in
+// TestShipSizeCapAndChunking: second ship shared the first ship's ID).
+func TestNewIDUniqueRapid(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 10000; i++ {
+		id := newID("ship")
+		if seen[id] {
+			t.Fatalf("duplicate ID %s at %d", id, i)
+		}
+		seen[id] = true
+	}
+}
