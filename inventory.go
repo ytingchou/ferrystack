@@ -70,9 +70,17 @@ func parseChromeExtensionManifest(data []byte) string {
 	return m.Name
 }
 
+// registryInventoryFn and systemFontsDir are vars so tests can stub out
+// the real machine: on a Windows CI runner the registry is readable, so
+// Note is legitimately "" (no warning) and C:\Windows\Fonts exists —
+// a test asserting the non-Windows stub's note, or depending on the
+// runner's installed programs/fonts, fails there while passing on Linux.
+var registryInventoryFn = readRegistryInventory
+var systemFontsDir = `C:\Windows\Fonts`
+
 func buildInventory(st *State, home string) ([]InventoryItem, string) {
 	var items []InventoryItem
-	reg := readRegistryInventory()
+	reg := registryInventoryFn()
 	add := func(cat, name, detail, path, note string, sensitive bool) {
 		it := InventoryItem{
 			ID: inventoryID(cat, name), Category: cat, Name: name,
@@ -180,10 +188,10 @@ func buildInventory(st *State, home string) ([]InventoryItem, string) {
 	// 字型
 	fontDirs := []string{
 		filepath.Join(home, "AppData", "Local", "Microsoft", "Windows", "Fonts"),
-		`C:\Windows\Fonts`,
+		systemFontsDir,
 	}
 	seenFont := map[string]bool{}
-	for _, fd := range fontDirs {
+	for i, fd := range fontDirs {
 		entries, err := os.ReadDir(fd)
 		if err != nil {
 			continue
@@ -193,9 +201,10 @@ func buildInventory(st *State, home string) ([]InventoryItem, string) {
 				continue
 			}
 			seenFont[strings.ToLower(e.Name())] = true
-			// 只列使用者字型目錄的可加入路徑；系統字型只列名
+			// 只列使用者字型目錄的可加入路徑；系統字型只列名。
+			// 用索引判斷而非路徑含 "AppData"：TempDir 等路徑也可能含之。
 			path := ""
-			if strings.Contains(fd, "AppData") {
+			if i == 0 {
 				path = filepath.Join(fd, e.Name())
 			}
 			add("字型", e.Name(), fd, path, "", false)

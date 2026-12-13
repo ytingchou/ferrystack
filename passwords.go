@@ -227,6 +227,9 @@ func secureWipeFile(path string) error {
 		return errors.New("拒絕清除資料夾：明文清除只針對單一 CSV 檔案")
 	}
 	size := info.Size()
+	// Clear a possible read-only attribute first: on Windows a read-only
+	// file cannot be opened for writing at all.
+	_ = os.Chmod(path, 0o600)
 	f, err := os.OpenFile(path, os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
@@ -267,11 +270,31 @@ func secureWipeFile(path string) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
+	// Rename-then-remove, retrying briefly: on Windows, antivirus or the
+	// search indexer may hold a just-written file open without
+	// share-delete for a moment, making rename/remove fail transiently
+	// even though the content is already overwritten. Retry instead of
+	// reporting failure (or worse, leaving the wiped file behind).
 	renamed := filepath.Join(filepath.Dir(path), ".ferry-wiped-"+newID("x"))
-	if err := os.Rename(path, renamed); err != nil {
-		return os.Remove(path)
+	cur := path // where the wiped file currently lives
+	var lastErr error
+	for attempt := 0; attempt < 20; attempt++ {
+		if attempt > 0 {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if cur == path {
+			if err := os.Rename(path, renamed); err == nil {
+				cur = renamed
+			}
+			// rename blocked (lock): fall through, try removing in place
+		}
+		if err := os.Remove(cur); err == nil || os.IsNotExist(err) {
+			return nil
+		} else {
+			lastErr = err
+		}
 	}
-	return os.Remove(renamed)
+	return lastErr
 }
 
 // isPasswordCSVFile: filename hint + header validation (content discarded).

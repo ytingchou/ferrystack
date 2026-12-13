@@ -63,14 +63,16 @@ func TestPasswordCSVExcludedFromPlainPlans(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(dl, "normal.txt"), []byte("hello"), 0o644)
 
 	cands, omitted, _ := collectFiles([]string{dl}, nil, nil)
+	// Compare normalized: Windows paths are case-insensitive and WalkDir
+	// may return a differently-cased drive/temp prefix than the fixture.
 	for _, c := range cands {
-		if c.Path == csv {
+		if normalizePathKey(c.Path) == normalizePathKey(csv) {
 			t.Fatal("plaintext password CSV entered a plain plan")
 		}
 	}
 	found := false
 	for _, o := range omitted {
-		if o.Path == csv && strings.Contains(o.Reason, "明文密碼") {
+		if normalizePathKey(o.Path) == normalizePathKey(csv) && strings.Contains(o.Reason, "明文密碼") {
 			found = true
 		}
 	}
@@ -249,6 +251,22 @@ func TestAcceptanceReportVerdict(t *testing.T) {
 }
 
 func TestInventoryGeneration(t *testing.T) {
+	// Stub out the real machine: on Windows the registry is readable, so
+	// Note is legitimately "" (no warning) and C:\Windows\Fonts exists.
+	// Asserting the non-Windows stub's note here passed on Linux and
+	// failed on the Windows CI runner. Deterministic fakes instead.
+	origReg, origFonts := registryInventoryFn, systemFontsDir
+	registryInventoryFn = func() registryInventory {
+		return registryInventory{
+			Programs:      []InstalledProgram{{Name: "Fake Program", Version: "1.0", Publisher: "Fake Co"}},
+			NetworkDrives: []string{`Z: -> \\server\share`},
+			Printers:      []string{"Fake Printer"},
+			Note:          "測試用登錄備註",
+		}
+	}
+	systemFontsDir = filepath.Join(t.TempDir(), "no-such-fonts")
+	defer func() { registryInventoryFn, systemFontsDir = origReg, origFonts }()
+
 	home := t.TempDir()
 	_ = os.MkdirAll(filepath.Join(home, ".vscode", "extensions", "ms-python.python-2026.1.0"), 0o755)
 	_ = os.MkdirAll(filepath.Join(home, ".vscode", "extensions", "golang.go-0.44.0"), 0o755)
@@ -267,14 +285,14 @@ func TestInventoryGeneration(t *testing.T) {
 	st.Settings.InventoryDone = map[string]bool{}
 	st.Plans = []Plan{{ID: "p1", Name: "設定", Enabled: true, Sources: []string{filepath.Join(codeUser, "settings.json")}}}
 	items, note := buildInventory(st, home)
-	if note == "" {
-		t.Fatal("registry note expected (stub on non-Windows / honest note)")
+	if note != "測試用登錄備註" {
+		t.Fatalf("registry note must propagate, got %q", note)
 	}
 	byName := map[string]InventoryItem{}
 	for _, it := range items {
 		byName[it.Name] = it
 	}
-	for _, want := range []string{"Chrome 密碼（DPAPI 警告）", "ms-python.python", "golang.go", "VSCode settings.json", "My Extension（abcdefghijklmnopabcdefghijklmnop）", "Git 設定 .gitconfig", "SSH：id_ed25519"} {
+	for _, want := range []string{"Chrome 密碼（DPAPI 警告）", "Fake Program", `Z: -> \\server\share`, "Fake Printer", "ms-python.python", "golang.go", "VSCode settings.json", "My Extension（abcdefghijklmnopabcdefghijklmnop）", "Git 設定 .gitconfig", "SSH：id_ed25519"} {
 		if _, ok := byName[want]; !ok {
 			t.Fatalf("inventory missing %q; have %v", want, keysOf(byName))
 		}
