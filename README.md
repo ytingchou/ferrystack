@@ -20,7 +20,7 @@ Windows 單一免安裝 exe（Go + WebView2）、深色介面、繁體中文、�
 
 1. 把 `FerryStack.exe` 放到舊電腦上直接執行，免安裝。第一次開啟會走新手引導（歡迎流程 + 聚光燈導覽 + 自動打勾清單，可重播）。
 2. 確認角色切在「舊電腦 · 打包」。打包暫存預設用 `D:\FerryStack`，避免佔 C 槽；沒有 D 槽時退回 exe 旁的 `FerryStackData` 資料夾。
-3. 先跑一次「散落偵測雷達」，看 Desktop、Documents、Downloads、Pictures、Videos、VSCode 未存檔 Backups、Chrome / Edge 書籤、D 槽專案區各有多少東西、最近何時修改、有沒有大檔、重複檔或敏感檔警告。
+3. 先跑一次「散落偵測雷達」，看 Desktop、Documents、Downloads、Pictures、Videos、VSCode 未存檔 Backups、Chrome / Edge 所有 profile 的書籤、Windows 快速存取（Quick Access）釘選、D 槽專案區各有多少東西、最近何時修改、有沒有大檔、重複檔或敏感檔警告。
 4. 用範本或自訂建立備份計畫（見下表），或直接用雷達結果建計畫。計畫會依優先順序排成 Wave 0 必救 → Wave 1 工作 → Wave 2 大檔。
 5. 按打包：成千小檔被打成單一 `.ferrypack` 封存包（zip + `manifest.json`，每檔與每包都有 SHA256；已壓縮格式直接存入、文字檔才壓縮；跨計畫去重、增量跳過未變檔），再切成不超過可用容量的「船」。共用碟容量預設 300MB、保留緩衝可用 280MB，可在設定調整。
 6. 把共用碟接上，按「一鍵裝船到共用碟」：程式把排在最前面的船複製過去並驗證 hash。長時間操作有進度、可暫停 / 取消，斷電後可依 journal 續跑。
@@ -42,15 +42,31 @@ Windows 單一免安裝 exe（Go + WebView2）、深色介面、繁體中文、�
 
 每個計畫可設定多個來源、排除樣式、頻率、空間上限、優先順序、保留版本、壓縮方式、是否加密、啟用 / 停用。頻率可選手動 / 每天 / 每週 / 每月，程式會顯示下次到期時間，開啟程式時檢查是否到期。
 
+來源加入方式（資料夾與單一檔案都可，來源清單會以 📁 / 🗂 標示，❓ 表示路徑不存在）：
+
+- **選資料夾**：Windows 資料夾選擇器，可加多個不同位置的資料夾。
+- **選檔案（可多選）**：Windows 檔案選擇器，Ctrl / Shift 一次挑多個檔案。
+- **拖放**：把檔案或資料夾從檔案總管直接拖進計畫編輯器的拖放區，可一次拖多個；重複來源自動略過。編輯器未開啟時拖入也會先收著，開啟編輯器後自動加入。
+- **一鍵加入**：「＋ Chrome 書籤」「＋ Edge 書籤」「＋ Quick Access 快速存取」自動偵測實際路徑加入；偵測不到（例如未安裝 Chrome）會提示，不會加入不存在的路徑。
+- **手動輸入路徑**：直接貼上資料夾或檔案的完整路徑。
+- **排除樣式**：資料夾只想要一部分時，用排除樣式（例如 `node_modules`、`*.tmp`、`*.iso`，一行一個）。
+
 | 範本 | 適合什麼 | 特別之處 |
 | --- | --- | --- |
-| 救命包 | 桌面文件、VSCode 未存檔分頁、書籤等小而關鍵的檔 | Wave 0 最優先，電池撐不住時先送這一船 |
+| 救命包 | 桌面文件、VSCode 未存檔分頁、書籤、快速存取釘選等小而關鍵的檔 | Wave 0 最優先，電池撐不住時先送這一船；書籤與快速存取於建立時自動偵測 |
+| 瀏覽器與快速存取 | Chrome / Edge 所有 profile 書籤（含 Bookmarks.bak）+ Quick Access 釘選與跳躍清單 | 建立時動態偵測實際存在的路徑，不寫死 |
 | 工作專案 | D 槽專案區、文件 | 增量跳過未變檔、跨計畫去重，自動排除 `node_modules` / `.git` / 快取 |
 | 照片與媒體 | Pictures、Videos 等大檔 | Wave 2 分批慢慢送，已壓縮格式不重複壓縮 |
 | 憑證保險箱 | 帳號密碼等敏感檔 | 強制整包加密，不能關閉 |
 | 自訂 | 任意來源與排除樣式 | 頻率、空間上限（GB）、保留版本、壓縮（智慧 / 快速 / 最大）自選 |
 
 計畫與設定可匯出 / 匯入 JSON（不含密碼），備份清單 manifest 也可匯出，換電腦或重裝都不用重設。
+
+### Chrome / Edge 書籤與 Quick Access 還原注意事項
+
+- **書籤範圍**：`%LOCALAPPDATA%\Google\Chrome\User Data\` 與 `%LOCALAPPDATA%\Microsoft\Edge\User Data\` 底下每個 profile（`Default`、`Profile 1`、`Profile 2`…）的 `Bookmarks` 與 `Bookmarks.bak`（若存在）。還原到新電腦對應 profile 後，重新開啟瀏覽器即生效；若新電腦 profile 名稱不同，請還原到實際使用的 profile 資料夾。書籤檔被瀏覽器開啟中可能鎖定，打包前建議先關閉瀏覽器。
+- **Quick Access 範圍**：`%APPDATA%\Microsoft\Windows\Recent\AutomaticDestinations\`（釘選，含 `f01b4d95cf55d32a.automaticDestinations-ms`）與 `CustomDestinations\`（跳躍清單）兩個資料夾整包備份。這是二進位格式，渡棧不解析內容、整包還原。`Recent` 資料夾裡的 `.lnk` 最近捷徑預設不納入（數量多且多半過期，釘選本體已在 AutomaticDestinations）；需要時可手動把 Recent 資料夾加為來源。
+- **Quick Access 還原後**：需關閉並重啟檔案總管（Explorer）才會生效（工作管理員重新啟動 Windows 檔案總管，或登出再登入）。釘選指向的路徑若在新電腦不存在，該釘選會失效，需手動移除或改釘新位置。
 
 ## 原創功能
 
@@ -96,4 +112,4 @@ go test ./...
 
 ## 發版方式
 
-GitHub Actions 手動發版：Actions → Build FerryStack release → Run workflow，輸入版本號（預設 `v0.1.0`）。workflow 在 Windows runner 上跑 `go test ./...` 後交叉編譯，建立 orphan tag，tag 內只有 `FerryStack.exe`、`README.md`、`SHA256SUMS.txt` 三個檔案。公司端 sync 該 tag 即可取得該版本，不需要下載 release asset。
+GitHub Actions 手動發版：Actions → Build FerryStack release → Run workflow，輸入版本號（例如 `v0.1.1`），或修改 `.github/release-version` 並 push 到 main 自動發版。workflow 在 Windows runner 上跑 `go test ./...` 後交叉編譯，建立 orphan tag，tag 內只有 `FerryStack.exe`、`README.md`、`SHA256SUMS.txt` 三個檔案。公司端 sync 該 tag 即可取得該版本，不需要下載 release asset。

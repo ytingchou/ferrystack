@@ -1,6 +1,6 @@
 package main
 
-// 渡棧 FerryStack v0.1.0 — core types.
+// 渡棧 FerryStack v0.1.1 — core types.
 // Platform-independent: everything in this file (and scan/pack/ferry/coach)
 // runs and is unit-tested on Linux; only main.go/win32.go are Windows-only.
 
@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const version = "0.1.0"
+const version = "0.1.1"
 
 type Settings struct {
 	Role           string          `json:"role"` // sender | receiver
@@ -256,9 +256,16 @@ func templatePlan(template, home string) Plan {
 		p.Sources = []string{
 			j("Desktop"), j("Documents"), j("Downloads"),
 			j("AppData", "Roaming", "Code", "Backups"),
-			j("AppData", "Local", "Google", "Chrome", "User Data", "Default", "Bookmarks"),
-			j("AppData", "Local", "Microsoft", "Edge", "User Data", "Default", "Bookmarks"),
 		}
+		// Detected at creation time: every Chrome/Edge profile's bookmarks
+		// plus Quick Access pins; nothing hard-coded that may not exist.
+		p.Sources = append(p.Sources, detectedSourcePaths(home, "all")...)
+	case "browser":
+		p.Name = "瀏覽器與快速存取"
+		p.Priority = 0
+		p.Frequency = "daily"
+		p.CapGB = 2
+		p.Sources = detectedSourcePaths(home, "all")
 	case "work":
 		p.Name = "工作專案"
 		p.Priority = 1

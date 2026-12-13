@@ -24,6 +24,12 @@ func batteryStatus() (percent int, charging bool, known bool) {
 
 func pickFolder(title string) string { return "" }
 
+func pickFiles(title string) []string { return nil }
+
+func setupDropTarget(hwnd uintptr) {}
+
+func takeDroppedPaths() []string { return nil }
+
 func openPath(path string) error {
 	return errors.New("此平台不支援開啟檔案總管")
 }

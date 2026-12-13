@@ -554,6 +554,49 @@ func ferryCall(method, argsJSON string) string {
 		path := pickFolder(getStr("title"))
 		return okJSON(map[string]interface{}{"path": path})
 
+	case "pickFiles":
+		paths := pickFiles(getStr("title"))
+		if paths == nil {
+			paths = []string{}
+		}
+		return okJSON(map[string]interface{}{"paths": paths})
+
+	case "takeDroppedPaths":
+		paths := takeDroppedPaths()
+		if paths == nil {
+			paths = []string{}
+		}
+		return okJSON(map[string]interface{}{"paths": paths})
+
+	case "detectSources":
+		// kind: chrome | edge | quickaccess | all
+		found := detectedPaths(homeDir(), getStr("kind"))
+		if found == nil {
+			found = []DetectedSource{}
+		}
+		return okJSON(map[string]interface{}{"sources": found})
+
+	case "statPaths":
+		var wrap struct {
+			Paths []string `json:"paths"`
+		}
+		_ = json.Unmarshal([]byte(argsJSON), &wrap)
+		type statEntry struct {
+			Path   string `json:"path"`
+			Exists bool   `json:"exists"`
+			IsDir  bool   `json:"isDir"`
+		}
+		entries := []statEntry{}
+		for _, p := range wrap.Paths {
+			e := statEntry{Path: p}
+			if info, err := os.Stat(p); err == nil {
+				e.Exists = true
+				e.IsDir = info.IsDir()
+			}
+			entries = append(entries, e)
+		}
+		return okJSON(map[string]interface{}{"entries": entries})
+
 	case "openPath":
 		if err := openPath(getStr("path")); err != nil {
 			return errJSON("開啟失敗：%v", err)

@@ -126,6 +126,10 @@ tr:last-child td{border-bottom:none}
 .field input[type=text],.field input[type=number],.field input[type=password],.field select{width:100%}
 .srcItem{display:flex;gap:8px;align-items:center;background:var(--input);border:1px solid var(--border);border-radius:9px;padding:7px 11px;margin-bottom:7px}
 .srcItem .p{flex:1;word-break:break-all;font-size:12.5px}
+.srcItem .ic{font-size:16px;flex:none}
+.dropZone{border:2px dashed var(--border);border-radius:11px;padding:18px;text-align:center;color:var(--muted);
+  margin:10px 0;transition:all .15s;line-height:1.7}
+.dropZone.over{border-color:var(--accent2);background:rgba(56,198,165,.1);color:var(--text)}
 
 /* ---------- modal / toast / coach / jobs ---------- */
 #modalWrap{position:fixed;inset:0;background:rgba(8,10,14,.68);display:none;align-items:center;justify-content:center;z-index:100;padding:18px}
@@ -226,7 +230,7 @@ const PAGES=[
 const SHIP_STATUS={queued:["排隊待裝","blue"],loaded:["已裝船","amber"],awaiting_ack:["等待 ACK 回執","amber"],acked:["已確認收到","green"],cleaned:["已清理",""]};
 const PACK_STATUS={packed:["已打包","blue"],loaded:["已裝船","amber"],acked:["已確認","green"],cleaned:["已清理",""],evicted:["已淘汰","red"]};
 const FREQ={manual:"手動",daily:"每天",weekly:"每週",monthly:"每月"};
-const TPL={rescue:"救命包",work:"工作專案",media:"照片與媒體",vault:"憑證保險箱",custom:"自訂"};
+const TPL={rescue:"救命包",browser:"瀏覽器與快速存取",work:"工作專案",media:"照片與媒體",vault:"憑證保險箱",custom:"自訂"};
 
 async function call(method,args){
   if(typeof window.ferryCall!=="function")throw new Error("程式核心不在場。請透過 FerryStack.exe 開啟，不要直接用瀏覽器開 index.html。");
@@ -440,6 +444,7 @@ function dueBadge(p){
 function pagePlans(){
   const tpls=[
     ["rescue","🚨","救命包","價值密度排序：文件、憑證、專案先走，大檔排後面。電池快不行先用這個。"],
+    ["browser","🔖","瀏覽器與快速存取","Chrome/Edge 所有 profile 書籤 + Windows 快速存取釘選，自動偵測實際路徑。還原後需重啟檔案總管。"],
     ["work","💼","工作專案","原始碼、文件、會議紀錄。排除 node_modules 等可重建的雜物。"],
     ["media","🖼","照片與媒體","照片影片體積大，自動分波次慢慢渡，不擋救命資料。"],
     ["vault","🔐","憑證保險箱","帳號密碼等敏感檔案，強制加密、密碼不保存。"],
@@ -477,8 +482,13 @@ function pagePlans(){
 }
 function planEditorHtml(){
   const p=editing, vault=p.template==="vault";
-  const srcs=(p.sources||[]).map((s,i)=>'<div class="srcItem"><span class="p mono">'+esc(s)+'</span>'+
-    '<button class="small" onclick="edRemoveSource('+i+')">移除</button></div>').join("");
+  const srcs=(p.sources||[]).map((s,i)=>{
+    const k=sourceKind[s];
+    const ic=k===undefined?"•":(!k.exists?"❓":(k.isDir?"📁":"🗂"));
+    const tt=k===undefined?"":(!k.exists?"路徑不存在或讀不到":(k.isDir?"資料夾":"檔案"));
+    return '<div class="srcItem"><span class="ic" title="'+tt+'">'+ic+'</span><span class="p mono">'+esc(s)+'</span>'+
+    '<button class="small" onclick="edRemoveSource('+i+')">移除</button></div>';}).join("");
+  ensureSourceKinds(p.sources||[]);
   return '<div class="card" id="planEditor" style="border-color:var(--accent)"><h2>✏ 編輯計畫：'+esc(p.name||"未命名")+'</h2>'+
   '<div class="formGrid">'+
     '<div class="field"><label>計畫名稱</label><input type="text" value="'+esc(p.name||"")+'" oninput="editing.name=this.value"></div>'+
@@ -493,9 +503,16 @@ function planEditorHtml(){
       (vault?"🔒 憑證保險箱強制加密，不可關閉":"打包時加密（密碼不保存，忘了無法還原）")+'</label>'+
       (vault?'<div class="small muted" style="margin-top:5px">憑證類資料絕不能明文上共用碟，所以這個範本鎖定加密。</div>':"")+'</div>'+
   '</div>'+
-  '<h3>來源資料夾</h3>'+(srcs||'<div class="small muted" style="margin-bottom:8px">還沒有來源，加一個資料夾吧。</div>')+
-  '<div class="row"><input type="text" id="edNewSource" class="grow" placeholder="手動輸入路徑，例如 D:\\Projects" style="min-width:240px">'+
-    '<button onclick="edAddManualSource()">加入路徑</button><button onclick="edPickSource()">📁 選資料夾…</button></div>'+
+  '<h3>來源（資料夾與檔案都可）</h3>'+(srcs||'<div class="small muted" style="margin-bottom:8px">還沒有來源。選資料夾、選檔案、拖放，或用下面的一鍵加入。</div>')+
+  '<div class="dropZone" id="dropZone">⬇ 把檔案或資料夾拖到這裡加入來源<br><span class="small">可一次拖多個；重複的會自動略過</span></div>'+
+  '<div class="row"><input type="text" id="edNewSource" class="grow" placeholder="手動輸入路徑，例如 D:\\Projects 或 D:\\文件\\報告.docx" style="min-width:240px">'+
+    '<button onclick="edAddManualSource()">加入路徑</button><button onclick="edPickSource()">📁 選資料夾…</button>'+
+    '<button onclick="edPickFiles()">🗂 選檔案（可多選）…</button></div>'+
+  '<div class="row" style="margin-top:8px"><span class="small muted">一鍵加入：</span>'+
+    '<button class="small" onclick="edAddDetected(\'chrome\')">＋ Chrome 書籤</button>'+
+    '<button class="small" onclick="edAddDetected(\'edge\')">＋ Edge 書籤</button>'+
+    '<button class="small" onclick="edAddDetected(\'quickaccess\')">＋ Quick Access 快速存取</button></div>'+
+  '<div class="small muted" style="margin-top:6px;line-height:1.7">書籤會偵測所有 profile（含 Bookmarks.bak）；Quick Access 是釘選與跳躍清單的二進位資料，整包備份、不解析內容，還原後需關閉/重啟檔案總管才生效，釘選指向不存在的路徑會失效。</div>'+
   '<h3>排除樣式（一行一個，例如 *.tmp、node_modules、*.iso）</h3>'+
   '<textarea style="min-height:80px" oninput="editing._excludesText=this.value" placeholder="*.tmp&#10;node_modules">'+esc(p._excludesText!=null?p._excludesText:(p.excludes||[]).join("\n"))+'</textarea>'+
   '<div class="modalFoot"><button onclick="editing=null;renderPage()">取消</button>'+
@@ -506,6 +523,7 @@ async function planFromTemplate(tpl){
     if(res.state)S=res.state;
     editing=res.plan?clone(res.plan):null;
     if(editing)editing._excludesText=(editing.excludes||[]).join("\n");
+    applyPendingDrops();
     page="plans";await refresh();
     toast("已用「"+(TPL[tpl]||tpl)+"」範本建立計畫，確認來源無誤後按儲存。");
     coach("planCreated");
@@ -514,7 +532,7 @@ async function planFromTemplate(tpl){
 }
 function editPlan(id){
   const p=(S.plans||[]).find(x=>x.id===id);if(!p)return;
-  editing=clone(p);editing._excludesText=(p.excludes||[]).join("\n");renderPage();
+  editing=clone(p);editing._excludesText=(p.excludes||[]).join("\n");applyPendingDrops();renderPage();
   const el=$("#planEditor");if(el)el.scrollIntoView({behavior:"smooth"});
 }
 async function savePlan(){
@@ -545,16 +563,117 @@ async function planToggle(id,on){
   try{const res=await call("planUpsert",{plan:copy});if(res.state)S=res.state;await refresh();}
   catch(e){toast(e.message,"err");renderPage();}
 }
+/* ---- plan sources: pick folder/files, drag & drop, one-click detect ---- */
+const sourceKind={};       // path -> {exists,isDir} from backend statPaths
+let sourceKindPending=false;
+let pendingDrops=[];       // dropped while no plan editor was open
+function normPathKey(v){return String(v||"").trim().replace(/[\\/]+$/,"").toLowerCase();}
+function addSources(paths,quiet){
+  if(!editing)return 0;
+  editing.sources=editing.sources||[];
+  const have=new Set(editing.sources.map(normPathKey));
+  let added=0,dup=0;
+  for(const raw of paths||[]){
+    const v=String(raw||"").trim();if(!v)continue;
+    if(have.has(normPathKey(v))){dup++;continue;}
+    have.add(normPathKey(v));editing.sources.push(v);added++;
+  }
+  if(!quiet){
+    if(added&&dup)toast("已加入 "+added+" 個來源，略過 "+dup+" 個重複的。");
+    else if(added)toast("已加入 "+added+" 個來源。記得按「儲存計畫」。");
+    else if(dup)toast("這些來源已經在計畫裡了，沒有重複加入。","warn");
+  }
+  if(added)renderPage();
+  return added;
+}
+function ensureSourceKinds(paths){
+  const unknown=(paths||[]).filter(v=>!(v in sourceKind));
+  if(!unknown.length||sourceKindPending)return;
+  sourceKindPending=true;
+  call("statPaths",{paths:unknown}).then(res=>{
+    for(const e of res.entries||[])sourceKind[e.path]={exists:!!e.exists,isDir:!!e.isDir};
+    for(const v of unknown)if(!(v in sourceKind))sourceKind[v]={exists:false,isDir:false};
+    sourceKindPending=false;
+    if(editing)renderPage();
+  }).catch(()=>{sourceKindPending=false;});
+}
 function edRemoveSource(i){editing.sources.splice(i,1);renderPage();}
 function edAddManualSource(){
-  const v=$("#edNewSource").value.trim();if(!v){toast("先輸入一個路徑，或按「選資料夾」。","warn");return;}
-  editing.sources=editing.sources||[];editing.sources.push(v);renderPage();
+  const v=$("#edNewSource").value.trim();if(!v){toast("先輸入一個路徑，或按「選資料夾」/「選檔案」。","warn");return;}
+  addSources([v]);
 }
 async function edPickSource(){
   try{const res=await call("pickFolder",{title:"選擇要備份的資料夾"});
-    if(res.path){editing.sources=editing.sources||[];editing.sources.push(res.path);renderPage();}
+    if(res.path)addSources([res.path]);
   }catch(e){toast(e.message,"err");}
 }
+async function edPickFiles(){
+  try{const res=await call("pickFiles",{title:"選擇要備份的檔案（可多選）"});
+    if(res.paths&&res.paths.length)addSources(res.paths);
+  }catch(e){toast(e.message,"err");}
+}
+async function edAddDetected(kind){
+  const names={chrome:"Chrome 書籤",edge:"Edge 書籤",quickaccess:"Quick Access 快速存取"};
+  try{
+    const res=await call("detectSources",{kind});
+    const found=res.sources||[];
+    if(!found.length){
+      toast(kind==="quickaccess"
+        ?"偵測不到 Quick Access 資料（%APPDATA%\\Microsoft\\Windows\\Recent 底下沒有 AutomaticDestinations）。可能這台電腦還沒釘選過任何項目。"
+        :"偵測不到 "+names[kind]+"。可能未安裝，或還沒有建立任何 profile 書籤。","warn");
+      return;
+    }
+    const added=addSources(found.map(f=>f.path),true);
+    if(added)toast("已加入 "+added+" 個"+names[kind]+"來源："+found.map(f=>f.label).join("、")+"。記得按「儲存計畫」。");
+    else toast(names[kind]+"已經全部在計畫裡了，沒有重複加入。","warn");
+  }catch(e){toast(e.message,"err");}
+}
+/* Native drag & drop: Go queues WM_DROPFILES paths; poll and collect.
+   HTML5 drop is only a fallback (WebView2 File objects have no full path). */
+async function pollDroppedPaths(){
+  try{
+    const res=await call("takeDroppedPaths",{});
+    const paths=res.paths||[];
+    if(!paths.length)return;
+    if(editing){addSources(paths);}
+    else{
+      pendingDrops.push(...paths);
+      toast("收到拖入的 "+paths.length+" 個檔案/資料夾。開啟任一計畫的編輯器，就會自動加入該計畫來源。");
+    }
+  }catch(e){/* core not ready yet; next poll retries */}
+}
+function applyPendingDrops(){
+  if(editing&&pendingDrops.length){
+    const paths=pendingDrops;pendingDrops=[];
+    addSources(paths);
+  }
+}
+document.addEventListener("dragover",e=>{
+  e.preventDefault();
+  const z=$("#dropZone");if(z)z.classList.add("over");
+});
+document.addEventListener("dragleave",e=>{
+  if(!e.relatedTarget){const z=$("#dropZone");if(z)z.classList.remove("over");}
+});
+document.addEventListener("drop",e=>{
+  e.preventDefault(); // never let WebView2 navigate to the dropped file
+  const z=$("#dropZone");if(z)z.classList.remove("over");
+  const files=e.dataTransfer?Array.from(e.dataTransfer.files||[]):[];
+  if(!files.length)return;
+  const withPath=files.map(f=>f.path).filter(Boolean);
+  if(withPath.length){if(editing)addSources(withPath);else{pendingDrops.push(...withPath);toast("收到拖入的 "+withPath.length+" 個項目，開啟計畫編輯器後自動加入。");}return;}
+  /* No full paths from HTML5 drop. The native WM_DROPFILES queue usually
+     delivers the same drop within a second; give it a moment before
+     telling the user to use the picker instead. */
+  const beforeCount=editing?(editing.sources||[]).length:-1;
+  const beforePending=pendingDrops.length;
+  setTimeout(()=>{
+    if(editing&&(editing.sources||[]).length>beforeCount)return; // native queue delivered
+    if(pendingDrops.length>beforePending)return;
+    if(!editing||!document.querySelector("#dropZone"))return;
+    toast("拖放沒有拿到完整路徑（WebView2 限制）。請改用「🗂 選檔案（可多選）」或「📁 選資料夾」加入，效果一樣。","warn");
+  },1200);
+});
 async function packById(id){
   const p=(S.plans||[]).find(x=>x.id===id);if(p)await packFlow(p,false);
 }
@@ -1252,6 +1371,7 @@ window.addEventListener("resize",()=>{if(spotIdx>=0)showSpot();});
     if(S.settings.sharedDir)ui.sharedDirInput=S.settings.sharedDir;
     page=S.settings.role==="receiver"?"receive":"overview";
     render();
+    setInterval(pollDroppedPaths,800);
     if(!S.settings.onboarded)openOnboarding();
     /* 情境教練：開程式不廣播 tips，只在使用者動作後 coachCheck */
   }catch(e){

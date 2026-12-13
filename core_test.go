@@ -507,3 +507,105 @@ func TestNewIDUniqueRapid(t *testing.T) {
 		seen[id] = true
 	}
 }
+
+// ---------- v0.1.1: multi-select parsing + bookmark/Quick Access detection ----------
+
+func TestParseOpenFileNameBuffer(t *testing.T) {
+	mk := func(parts ...string) []uint16 {
+		var buf []uint16
+		for _, part := range parts {
+			for _, r := range part {
+				buf = append(buf, uint16(r))
+			}
+			buf = append(buf, 0)
+		}
+		return append(buf, 0)
+	}
+	// single selection: full path
+	got := parseOpenFileNameBuffer(mk(`D:\文件\報告.docx`))
+	if len(got) != 1 || got[0] != `D:\文件\報告.docx` {
+		t.Fatalf("single: %v", got)
+	}
+	// multi selection: directory + bare names (Chinese names included)
+	got = parseOpenFileNameBuffer(mk(`D:\專案 資料`, "甲.txt", "乙 報告.pdf", "c.bin"))
+	want := []string{`D:\專案 資料\甲.txt`, `D:\專案 資料\乙 報告.pdf`, `D:\專案 資料\c.bin`}
+	if len(got) != len(want) {
+		t.Fatalf("multi: %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("multi[%d]=%q want %q", i, got[i], want[i])
+		}
+	}
+	// directory at drive root keeps single separator
+	got = parseOpenFileNameBuffer(mk(`D:\`, "a.txt", "b.txt"))
+	if len(got) != 2 || got[0] != `D:\a.txt` || got[1] != `D:\b.txt` {
+		t.Fatalf("root multi: %v", got)
+	}
+	// empty / cancelled buffer
+	if got := parseOpenFileNameBuffer(make([]uint16, 64)); got != nil {
+		t.Fatalf("empty: %v", got)
+	}
+}
+
+func TestBrowserBookmarkDetection(t *testing.T) {
+	home := t.TempDir()
+	// No Chrome/Edge installed at all.
+	if got := browserBookmarkPaths(home, ""); len(got) != 0 {
+		t.Fatalf("no browser: %v", got)
+	}
+	// Chrome Default + Profile 1 (+ .bak), Edge Default, plus a non-profile dir.
+	writeFile(t, filepath.Join(home, "AppData", "Local", "Google", "Chrome", "User Data", "Default", "Bookmarks"), []byte("{}"))
+	writeFile(t, filepath.Join(home, "AppData", "Local", "Google", "Chrome", "User Data", "Profile 1", "Bookmarks"), []byte("{}"))
+	writeFile(t, filepath.Join(home, "AppData", "Local", "Google", "Chrome", "User Data", "Profile 1", "Bookmarks.bak"), []byte("{}"))
+	writeFile(t, filepath.Join(home, "AppData", "Local", "Google", "Chrome", "User Data", "Crashpad", "Bookmarks"), []byte("{}"))
+	writeFile(t, filepath.Join(home, "AppData", "Local", "Microsoft", "Edge", "User Data", "Default", "Bookmarks"), []byte("{}"))
+
+	chrome := browserBookmarkPaths(home, "Chrome")
+	if len(chrome) != 3 {
+		t.Fatalf("chrome profiles: %+v", chrome)
+	}
+	edge := browserBookmarkPaths(home, "Edge")
+	if len(edge) != 1 {
+		t.Fatalf("edge profiles: %+v", edge)
+	}
+	if all := browserBookmarkPaths(home, ""); len(all) != 4 {
+		t.Fatalf("all bookmarks: %+v", all)
+	}
+	for _, d := range chrome {
+		if d.Size == 0 || d.Modified == "" {
+			t.Fatalf("bookmark stat missing: %+v", d)
+		}
+	}
+}
+
+func TestQuickAccessDetection(t *testing.T) {
+	home := t.TempDir()
+	if got := quickAccessPaths(home); len(got) != 0 {
+		t.Fatalf("no quick access: %v", got)
+	}
+	recent := filepath.Join(home, "AppData", "Roaming", "Microsoft", "Windows", "Recent")
+	writeFile(t, filepath.Join(recent, "AutomaticDestinations", "f01b4d95cf55d32a.automaticDestinations-ms"), []byte("pins"))
+	writeFile(t, filepath.Join(recent, "CustomDestinations", "abc.customDestinations-ms"), []byte("jump"))
+	writeFile(t, filepath.Join(recent, "old.lnk"), []byte("lnk"))
+
+	got := quickAccessPaths(home)
+	if len(got) != 2 {
+		t.Fatalf("quick access dirs: %+v", got)
+	}
+	for _, d := range got {
+		if d.Size == 0 || d.Kind != "quickaccess" {
+			t.Fatalf("quick access stat: %+v", d)
+		}
+	}
+	// Template creation dynamically includes detected bookmarks + QA,
+	// and never invents paths that do not exist.
+	p := templatePlan("browser", home)
+	if len(p.Sources) != 2 { // only Quick Access exists in this home
+		t.Fatalf("browser template sources: %v", p.Sources)
+	}
+	empty := templatePlan("browser", t.TempDir())
+	if len(empty.Sources) != 0 {
+		t.Fatalf("browser template on empty home: %v", empty.Sources)
+	}
+}

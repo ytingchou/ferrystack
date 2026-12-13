@@ -6,6 +6,7 @@ package main
 // open in Explorer, single instance. No cgo.
 
 import (
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -13,14 +14,26 @@ import (
 var (
 	shell32           = syscall.NewLazyDLL("shell32.dll")
 	kernel32          = syscall.NewLazyDLL("kernel32.dll")
+	user32            = syscall.NewLazyDLL("user32.dll")
+	ole32             = syscall.NewLazyDLL("ole32.dll")
+	comdlg32          = syscall.NewLazyDLL("comdlg32.dll")
 	procBrowseFolder  = shell32.NewProc("SHBrowseForFolderW")
 	procGetPathFromID = shell32.NewProc("SHGetPathFromIDListW")
 	procShellExecute  = shell32.NewProc("ShellExecuteW")
-	procCoTaskMemFree = syscall.NewLazyDLL("ole32.dll").NewProc("CoTaskMemFree")
+	procDragAccept    = shell32.NewProc("DragAcceptFiles")
+	procDragQueryFile = shell32.NewProc("DragQueryFileW")
+	procDragFinish    = shell32.NewProc("DragFinish")
+	procCoTaskMemFree = ole32.NewProc("CoTaskMemFree")
+	procRevokeDrag    = ole32.NewProc("RevokeDragDrop")
 	procGetDrives     = kernel32.NewProc("GetLogicalDrives")
 	procGetFreeSpace  = kernel32.NewProc("GetDiskFreeSpaceExW")
 	procPowerStatus   = kernel32.NewProc("GetSystemPowerStatus")
 	procCreateMutex   = kernel32.NewProc("CreateMutexW")
+	procGetOpenFile   = comdlg32.NewProc("GetOpenFileNameW")
+	procSetWindowLong = user32.NewProc("SetWindowLongPtrW")
+	procCallWindow    = user32.NewProc("CallWindowProcW")
+	procEnumChild     = user32.NewProc("EnumChildWindows")
+	procChangeFilter  = user32.NewProc("ChangeWindowMessageFilterEx")
 )
 
 type driveInfo struct {
@@ -138,4 +151,188 @@ func openPath(path string) error {
 		return syscall.Errno(r)
 	}
 	return nil
+}
+
+// ---------- multi-select file picker (GetOpenFileNameW) ----------
+
+type openFilename struct {
+	lStructSize       uint32
+	hwndOwner         uintptr
+	hInstance         uintptr
+	lpstrFilter       uintptr
+	lpstrCustomFilter uintptr
+	nMaxCustFilter    uint32
+	nFilterIndex      uint32
+	lpstrFile         uintptr
+	nMaxFile          uint32
+	lpstrFileTitle    uintptr
+	nMaxFileTitle     uint32
+	lpstrInitialDir   uintptr
+	lpstrTitle        uintptr
+	flags             uint32
+	nFileOffset       uint16
+	nFileExtension    uint16
+	lpstrDefExt       uintptr
+	lCustData         uintptr
+	lpfnHook          uintptr
+	lpTemplateName    uintptr
+	pvReserved        uintptr
+	dwReserved        uint32
+	flagsEx           uint32
+}
+
+const (
+	ofnAllowMultiSelect = 0x00000200
+	ofnExplorer         = 0x00080000
+	ofnFileMustExist    = 0x00001000
+	ofnPathMustExist    = 0x00000800
+	ofnHideReadOnly     = 0x00000004
+	ofnNoChangeDir      = 0x00000008
+)
+
+// pickFiles shows the standard Windows open dialog with multi-select and
+// returns full paths (empty slice when cancelled).
+func pickFiles(title string) []string {
+	if title == "" {
+		title = "選擇要備份的檔案（可多選）"
+	}
+	// 64K UTF-16 units: room for hundreds of selected files.
+	buf := make([]uint16, 65536)
+	filterBuf := append(append(syscall.StringToUTF16("所有檔案 (*.*)"), syscall.StringToUTF16("*.*")...), 0)
+	titlePtr, _ := syscall.UTF16PtrFromString(title)
+	ofn := openFilename{
+		hwndOwner:    mainHWND,
+		lpstrFilter:  uintptr(unsafe.Pointer(&filterBuf[0])),
+		nFilterIndex: 1,
+		lpstrFile:    uintptr(unsafe.Pointer(&buf[0])),
+		nMaxFile:     uint32(len(buf)),
+		lpstrTitle:   uintptr(unsafe.Pointer(titlePtr)),
+		flags: ofnAllowMultiSelect | ofnExplorer | ofnFileMustExist |
+			ofnPathMustExist | ofnHideReadOnly | ofnNoChangeDir,
+	}
+	ofn.lStructSize = uint32(unsafe.Sizeof(ofn))
+	r, _, _ := procGetOpenFile.Call(uintptr(unsafe.Pointer(&ofn)))
+	if r == 0 {
+		return nil // cancelled or error; either way nothing was chosen
+	}
+	return parseOpenFileNameBuffer(buf)
+}
+
+// ---------- native drag & drop (WM_DROPFILES) ----------
+//
+// WebView2's HTML5 drop events do not expose full file paths, so real
+// paths come from the shell: DragAcceptFiles + WM_DROPFILES. The WebView2
+// child windows cover the client area and register an OLE drop target, so
+// we (a) subclass the top window and every descendant, intercepting only
+// WM_DROPFILES and forwarding everything else to the original proc, and
+// (b) RevokeDragDrop on descendants so the shell falls back to
+// WM_DROPFILES instead of OLE. Descendants are re-scanned on every
+// takeDroppedPaths poll because Chromium creates/recreates child windows.
+// Dropped paths are queued for the UI to collect via takeDroppedPaths.
+
+const (
+	wmDropFiles      = 0x0233
+	wmCopyData       = 0x004A
+	wmCopyGlobalData = 0x0049
+	msgfltAllow      = 1
+	gwlpWndProc      = ^uintptr(3) // -4
+)
+
+var (
+	mainHWND    uintptr
+	dropMu      sync.Mutex
+	dropQueue   []string
+	origProcs   = map[uintptr]uintptr{}
+	dropWndCb   uintptr
+	enumChildCb uintptr
+)
+
+func setupDropTarget(hwnd uintptr) {
+	mainHWND = hwnd
+	dropWndCb = syscall.NewCallback(dropWndProc)
+	enumChildCb = syscall.NewCallback(func(child, _ uintptr) uintptr {
+		hookDropWindow(child)
+		return 1 // continue enumerating
+	})
+	hookDropWindow(hwnd)
+	refreshDropTargets()
+}
+
+// refreshDropTargets hooks any descendant windows created since last time.
+// Called from the UI poll (takeDroppedPaths), i.e. on the UI thread.
+func refreshDropTargets() {
+	if mainHWND == 0 {
+		return
+	}
+	procEnumChild.Call(mainHWND, enumChildCb, 0)
+}
+
+func hookDropWindow(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	// Let a non-elevated Explorer drop onto us even if we run elevated (UIPI).
+	for _, msg := range []uintptr{wmDropFiles, wmCopyData, wmCopyGlobalData} {
+		procChangeFilter.Call(hwnd, msg, msgfltAllow, 0)
+	}
+	procRevokeDrag.Call(hwnd) // drop OLE target so WM_DROPFILES is delivered
+	procDragAccept.Call(hwnd, 1)
+	dropMu.Lock()
+	_, hooked := origProcs[hwnd]
+	dropMu.Unlock()
+	if hooked {
+		return
+	}
+	orig, _, _ := procSetWindowLong.Call(hwnd, gwlpWndProc, dropWndCb)
+	if orig != 0 {
+		dropMu.Lock()
+		origProcs[hwnd] = orig
+		dropMu.Unlock()
+	}
+}
+
+func dropWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+	if msg == wmDropFiles {
+		count, _, _ := procDragQueryFile.Call(wParam, 0xFFFFFFFF, 0, 0)
+		var paths []string
+		for i := uintptr(0); i < count; i++ {
+			n, _, _ := procDragQueryFile.Call(wParam, i, 0, 0)
+			if n == 0 {
+				continue
+			}
+			buf := make([]uint16, n+1)
+			procDragQueryFile.Call(wParam, i, uintptr(unsafe.Pointer(&buf[0])), n+1)
+			if p := syscall.UTF16ToString(buf); p != "" {
+				paths = append(paths, p)
+			}
+		}
+		procDragFinish.Call(wParam)
+		if len(paths) > 0 {
+			dropMu.Lock()
+			dropQueue = append(dropQueue, paths...)
+			dropMu.Unlock()
+		}
+		return 0
+	}
+	dropMu.Lock()
+	orig := origProcs[hwnd]
+	dropMu.Unlock()
+	if orig != 0 {
+		ret, _, _ := procCallWindow.Call(orig, hwnd, uintptr(msg), wParam, lParam)
+		return ret
+	}
+	return 0
+}
+
+// takeDroppedPaths drains the native drop queue (UI polls this).
+func takeDroppedPaths() []string {
+	refreshDropTargets()
+	dropMu.Lock()
+	defer dropMu.Unlock()
+	if len(dropQueue) == 0 {
+		return nil
+	}
+	out := dropQueue
+	dropQueue = nil
+	return out
 }

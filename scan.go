@@ -30,12 +30,30 @@ func knownLocations(home string) []KnownLocation {
 		{"影片 Videos", j("Videos"), "folder"},
 		{"音樂 Music", j("Music"), "folder"},
 		{"VSCode 未存檔備份", j("AppData", "Roaming", "Code", "Backups"), "vscode"},
-		{"Chrome 書籤", j("AppData", "Local", "Google", "Chrome", "User Data", "Default", "Bookmarks"), "bookmark"},
-		{"Edge 書籤", j("AppData", "Local", "Microsoft", "Edge", "User Data", "Default", "Bookmarks"), "bookmark"},
-		{`D 槽專案區 D:\Projects`, `D:\Projects`, "drive"},
-		{`D 槽工作區 D:\工作`, `D:\工作`, "drive"},
-		{`D 槽 FileStack 倉庫`, `D:\FileStack倉庫`, "drive"},
 	}
+	// Browser bookmarks: every detected Chrome/Edge profile; if none is
+	// detected, keep one placeholder row so the radar shows it as missing.
+	bookmarks := browserBookmarkPaths(home, "")
+	if len(bookmarks) == 0 {
+		locs = append(locs,
+			KnownLocation{"Chrome 書籤（未偵測到）", j("AppData", "Local", "Google", "Chrome", "User Data", "Default", "Bookmarks"), "bookmark"},
+			KnownLocation{"Edge 書籤（未偵測到）", j("AppData", "Local", "Microsoft", "Edge", "User Data", "Default", "Bookmarks"), "bookmark"})
+	}
+	for _, b := range bookmarks {
+		locs = append(locs, KnownLocation{b.Label, b.Path, "bookmark"})
+	}
+	qa := quickAccessPaths(home)
+	if len(qa) == 0 {
+		locs = append(locs, KnownLocation{"快速存取 Quick Access（未偵測到）",
+			j("AppData", "Roaming", "Microsoft", "Windows", "Recent", "AutomaticDestinations"), "quickaccess"})
+	}
+	for _, q := range qa {
+		locs = append(locs, KnownLocation{q.Label, q.Path, "quickaccess"})
+	}
+	locs = append(locs,
+		KnownLocation{`D 槽專案區 D:\Projects`, `D:\Projects`, "drive"},
+		KnownLocation{`D 槽工作區 D:\工作`, `D:\工作`, "drive"},
+		KnownLocation{`D 槽 FileStack 倉庫`, `D:\FileStack倉庫`, "drive"})
 	return locs
 }
 
