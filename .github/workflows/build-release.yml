@@ -1,9 +1,11 @@
 name: Build FerryStack release
 
-# 手動執行：Actions -> Build FerryStack release -> Run workflow，輸入版本號。
 # 會在 Windows 上測試並編譯單一 exe，並建立一個 orphan tag，tag 內只有
 # FerryStack.exe、README.md、SHA256SUMS.txt，公司 sync 該 tag 即可取得。
-# 只留 workflow_dispatch，避免 push 誤觸發版。
+# 發版方式二選一：
+# 1) Actions -> Run workflow，輸入版本號。
+# 2) 修改 .github/release-version 內容為版本號並 push 到 main，自動發版
+#    （供助理透過 GitHub 連接器觸發，不需手動 Run）。
 on:
   workflow_dispatch:
     inputs:
@@ -11,6 +13,9 @@ on:
         description: "Release tag (e.g. v0.1.0)"
         required: true
         default: "v0.1.0"
+  push:
+    branches: [main]
+    paths: [".github/release-version"]
 
 permissions:
   contents: write
@@ -36,10 +41,22 @@ jobs:
             go build -trimpath -ldflags="-H windowsgui -s -w" -o dist/FerryStack.exe .
           ls -l dist/FerryStack.exe
 
+      - name: Resolve version
+        id: version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            echo "version=$INPUT_VERSION" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$(tr -d ' \t\r\n' < .github/release-version)" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Create orphan release tag
         shell: bash
         env:
-          VERSION: ${{ inputs.version || 'v0.1.0' }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/release
