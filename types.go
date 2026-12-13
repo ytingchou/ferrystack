@@ -1,6 +1,6 @@
 package main
 
-// 渡棧 FerryStack v0.1.2 — core types.
+// 渡棧 FerryStack v0.2.0 — core types.
 // Platform-independent: everything in this file (and scan/pack/ferry/coach)
 // runs and is unit-tested on Linux; only main.go/win32.go are Windows-only.
 
@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const version = "0.1.2"
+const version = "0.2.0"
 
 type Settings struct {
 	Role           string          `json:"role"` // sender | receiver
@@ -25,6 +25,26 @@ type Settings struct {
 	Checklist      map[string]bool `json:"checklist"`
 	CoachSeen      map[string]int  `json:"coachSeen"`
 	CoachNever     map[string]bool `json:"coachNever"`
+	// v0.2.0 搬家完成版
+	AutoLoop         bool            `json:"autoLoop"`         // 網路渡口自動迴圈（預設關，使用者明確開啟才啟用）
+	BatteryGuardOff  bool            `json:"batteryGuardOff"`  // 電池守護預設開（用 Off 欄位相容舊 state 的零值）
+	BatteryThreshold int             `json:"batteryThreshold"` // 電量門檻 %，預設 40
+	InventoryDone    map[string]bool `json:"inventoryDone"`    // 程式與設定搬家清單勾選狀態
+}
+
+// PasswordFerryState records only metadata about the Chrome/Edge password
+// CSV ferry. It must NEVER contain any password, username or URL content.
+type PasswordFerryState struct {
+	ChromeDone  bool   `json:"chromeDone"`
+	EdgeDone    bool   `json:"edgeDone"`
+	ChromeCount int    `json:"chromeCount"`
+	EdgeCount   int    `json:"edgeCount"`
+	LastAt      string `json:"lastAt,omitempty"`
+	PackID      string `json:"packId,omitempty"`
+	PlainWiped  bool   `json:"plainWiped"`
+	Imported    bool   `json:"imported"`
+	ImportedAt  string `json:"importedAt,omitempty"`
+	ImportWiped bool   `json:"importWiped"`
 }
 
 func (s Settings) usableBytes() int64 {
@@ -110,14 +130,15 @@ type ScanSummary struct {
 }
 
 type State struct {
-	Settings     Settings                   `json:"settings"`
-	Plans        []Plan                     `json:"plans"`
-	Packs        []PackRecord               `json:"packs"`
-	Ships        []Ship                     `json:"ships"`
-	History      []HistoryEntry             `json:"history"`
-	Dedup        map[string]DedupRef        `json:"dedup"`
-	LastManifest map[string][]ManifestEntry `json:"lastManifest"`
-	LastScan     *ScanSummary               `json:"lastScan,omitempty"`
+	Settings      Settings                   `json:"settings"`
+	Plans         []Plan                     `json:"plans"`
+	Packs         []PackRecord               `json:"packs"`
+	Ships         []Ship                     `json:"ships"`
+	History       []HistoryEntry             `json:"history"`
+	Dedup         map[string]DedupRef        `json:"dedup"`
+	LastManifest  map[string][]ManifestEntry `json:"lastManifest"`
+	LastScan      *ScanSummary               `json:"lastScan,omitempty"`
+	PasswordFerry PasswordFerryState         `json:"passwordFerry"`
 }
 
 func defaultState() *State {
@@ -125,6 +146,7 @@ func defaultState() *State {
 		Settings: Settings{
 			Role: "sender", ShipCapacityMB: 300, BufferMB: 20, CoachEnabled: true,
 			Checklist: map[string]bool{}, CoachSeen: map[string]int{}, CoachNever: map[string]bool{},
+			BatteryThreshold: 40, InventoryDone: map[string]bool{},
 		},
 		Plans: []Plan{}, Packs: []PackRecord{}, Ships: []Ship{}, History: []HistoryEntry{},
 		Dedup: map[string]DedupRef{}, LastManifest: map[string][]ManifestEntry{},
@@ -146,6 +168,12 @@ func (st *State) normalize() {
 	}
 	if st.Settings.CoachNever == nil {
 		st.Settings.CoachNever = map[string]bool{}
+	}
+	if st.Settings.BatteryThreshold <= 0 || st.Settings.BatteryThreshold > 100 {
+		st.Settings.BatteryThreshold = 40
+	}
+	if st.Settings.InventoryDone == nil {
+		st.Settings.InventoryDone = map[string]bool{}
 	}
 	if st.Plans == nil {
 		st.Plans = []Plan{}

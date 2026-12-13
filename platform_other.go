@@ -33,3 +33,11 @@ func takeDroppedPaths() []string { return nil }
 func openPath(path string) error {
 	return errors.New("此平台不支援開啟檔案總管")
 }
+
+func readRegistryInventory() registryInventory {
+	return registryInventory{Note: "非 Windows 平台：登錄（已安裝程式/網路磁碟機/印表機）無法讀取，清單只含檔案型偵測。"}
+}
+
+func openURL(url string) error {
+	return errors.New("此平台不支援開啟網址")
+}

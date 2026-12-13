@@ -318,24 +318,33 @@ type workItem struct {
 // each no larger than usable bytes (so each pack fits one ship).
 // onPackSaved is called after each pack is registered+persisted (續跑保證).
 func packPlan(st *State, plan *Plan, password string, rescueOnly bool, ctl *jobCtl, onPackSaved func()) (*packResult, error) {
+	maxWave := 2
+	if rescueOnly {
+		maxWave = 0
+	}
+	return packPlanWave(st, plan, password, rescueOnly, maxWave, ctl, onPackSaved)
+}
+
+// packPlanWave additionally caps the wave (battery guard pauses Wave 2).
+func packPlanWave(st *State, plan *Plan, password string, rescueOnly bool, maxWave int, ctl *jobCtl, onPackSaved func()) (*packResult, error) {
 	if plan.Encrypt && password == "" {
 		return nil, errors.New("這個計畫有開加密（憑證保險箱強制加密），打包前請設定密碼。密碼不會被保存，忘記將無法還原。")
 	}
 	usable := st.Settings.usableBytes()
 	ctl.progress(0.02, "收集檔案（散落偵測）…")
-	cands, omitted, unreadable := collectFiles(plan.Sources, plan.Excludes, ctl)
+	cands, omitted, unreadable := collectFilesOpts(plan.Sources, plan.Excludes, ctl, plan.Encrypt)
 	if len(cands) == 0 {
 		return nil, errors.New("計畫來源裡找不到可備份的檔案。請檢查來源資料夾是否存在，或排除樣式是否排除了全部檔案（看遺漏保險清單）。")
 	}
 	cands = scoreCandidates(cands, usable, time.Now())
-	if rescueOnly {
-		var wave0 []FileCandidate
+	if maxWave < 2 {
+		var kept []FileCandidate
 		for _, c := range cands {
-			if c.Wave == 0 {
-				wave0 = append(wave0, c)
+			if c.Wave <= maxWave {
+				kept = append(kept, c)
 			}
 		}
-		cands = wave0
+		cands = kept
 	}
 
 	// 增量：與上次 manifest 比 size+mtime

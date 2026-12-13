@@ -793,7 +793,13 @@ function pageRadar(){
     const sens=(r.sensitive||[]).map(f=>'<tr><td class="mono">'+esc(f.path)+'</td><td class="small muted">'+esc(f.reason||"")+'</td></tr>').join("");
     const unread=(r.unreadable||[]).map(f=>'<tr><td class="mono">'+esc(f.path)+'</td><td class="small muted">'+esc(f.error||"")+'</td></tr>').join("");
     const omitted=(r.omitted||[]);
-    resultHtml=
+    const pwCsvs=r.passwordCsvs||[];
+    const pwCard=pwCsvs.length?'<div class="card bad"><h2>🔐 偵測到明文密碼 CSV（必查）</h2>'+
+      '<p class="small muted" style="line-height:1.75">以下檔案是瀏覽器密碼匯出檔（只顯示路徑與筆數，不顯示內容）。明文絕不能上共用碟，一般計畫也會自動排除它們。請去「搬家完成」頁加密渡送並清除明文。</p>'+
+      '<div class="tableWrap"><table><tr><th>瀏覽器</th><th>路徑</th><th>筆數</th><th>修改時間</th></tr>'+
+      pwCsvs.map(c=>'<tr><td>'+esc(c.browser)+'</td><td class="mono">'+esc(c.path)+'</td><td>'+esc(c.count)+'</td><td class="small muted">'+fmtDate(c.modified)+'</td></tr>').join("")+
+      '</table></div><div class="row" style="margin-top:10px"><button class="primary" onclick="goPage(\'moving\')">🏁 去加密渡送</button></div></div>':"";
+    resultHtml=pwCard+
     '<div class="statGrid"><div class="stat"><div class="v">'+esc(r.totalFiles||0)+'</div><div class="k">掃到的檔案</div></div>'+
       '<div class="stat"><div class="v">'+fmtBytes(r.totalSize)+'</div><div class="k">總大小</div></div>'+
       '<div class="stat"><div class="v" style="color:var(--amber)">'+(r.sensitive||[]).length+'</div><div class="k">敏感檔案（建議加密）</div></div>'+
@@ -889,7 +895,12 @@ function pageReceive(){
       '<button onclick="pickSharedDir(true)">📁 選資料夾…</button>'+
       '<button class="primary" onclick="recvScan()">🔍 掃描船隻</button></div>'+
       '<div class="small muted" style="margin-top:8px">目前設定共用碟：'+esc(S.settings.sharedDir||"尚未設定")+'</div></div>'+
-    '<div class="card"><h2>共用碟上的船隻</h2>'+shipRows+'</div>'+selHtml+'</div>';
+    '<div class="card"><h2>共用碟上的船隻</h2>'+shipRows+'</div>'+selHtml+
+    '<div class="card warn"><h2>🔐 還原後：匯入瀏覽器密碼</h2>'+
+    '<p class="small muted" style="line-height:1.75">密碼包還原後會得到 CSV 明文檔（只在本機）。到 Chrome 密碼管理員匯入，匯入完成立刻回「搬家完成」頁清除明文。Login Data 複製無用是因為 DPAPI 綁定舊電腦，CSV 匯入才是正確作法。</p>'+
+    '<div class="row"><button onclick="openPasswordManager(\'chrome\')">開啟 chrome://password-manager/settings</button>'+
+    '<button onclick="copyText(\'chrome://password-manager/settings\')">複製網址</button>'+
+    '<button onclick="markPasswordImported()">✓ 我已匯入完成</button></div></div></div>';
 }
 async function pickSharedDir(forReceive){
   try{const res=await call("pickFolder",{title:"選擇共用碟資料夾"});
@@ -965,11 +976,196 @@ async function startDrill(){
   }catch(e){toast(e.message,"err");}
 }
 
+/* ================= moving (v0.2.0 搬家完成) ================= */
+function pageMoving(){
+  const pf=S.passwordFerry||{};
+  const csvs=ui.pwCsvs;
+  let csvHtml;
+  if(csvs==null)csvHtml='<div class="empty">按「偵測密碼 CSV」掃描下載/桌面/文件（只顯示路徑與筆數，絕不顯示內容）。</div>';
+  else if(!csvs.length)csvHtml='<div class="empty">尚未偵測到密碼匯出 CSV。先依下方步驟從 Chrome 匯出，再回來偵測。</div>';
+  else csvHtml='<div class="tableWrap"><table><tr><th>瀏覽器</th><th>路徑</th><th>筆數</th><th>修改時間</th><th></th></tr>'+
+    csvs.map(c=>'<tr><td><b>'+esc(c.browser)+'</b></td><td class="mono">'+esc(c.path)+'</td><td>'+esc(c.count)+' 筆</td>'+
+      '<td class="small muted">'+fmtDate(c.modified)+'</td>'+
+      '<td><div class="row"><button class="small primary" onclick="passwordFerry(\''+escJs(c.path)+'\',\''+escJs(c.browser)+'\')">🔐 加密渡送</button>'+
+      '<button class="small danger" onclick="passwordWipe(\''+escJs(c.path)+'\',false)">清除明文</button></div></td></tr>').join("")+'</table></div>';
+  const pwStatus=(done,count,label)=>done?'<span class="badge green">✓ '+label+' 已加密渡送（'+esc(count||0)+' 筆）</span>'
+    :'<span class="badge red">'+label+' 尚未渡送（必查）</span>';
+  const pwCard='<div class="card '+(pf.chromeDone?"good":"bad")+'"><h2>🔐 Chrome / Edge 密碼安全渡送（必查）</h2>'+
+    '<div class="row" style="margin-bottom:10px">'+pwStatus(pf.chromeDone,pf.chromeCount,"Chrome")+pwStatus(pf.edgeDone,pf.edgeCount,"Edge")+
+    (pf.plainWiped?'<span class="badge green">明文已清除</span>':"")+(pf.imported?'<span class="badge green">新電腦已匯入</span>':"")+'</div>'+
+    '<div class="note" style="border-color:var(--amber)"><b>為什麼不能直接複製檔案？</b>Chrome 的 <span class="mono">Login Data</span> 受 Windows DPAPI 綁定舊電腦與帳戶，複製到新電腦解不開。正確作法是匯出 CSV → 加密渡送 → 新電腦匯入。</div>'+
+    '<ol class="small" style="line-height:2;padding-left:20px">'+
+    '<li>開啟密碼管理員匯出 CSV（Windows 驗證只能你本人操作，渡棧不碰密碼輸入）：'+
+      '<div class="row" style="margin:6px 0"><button class="small" onclick="openPasswordManager(\'chrome\')">開啟 chrome://password-manager/settings</button>'+
+      '<button class="small" onclick="copyText(\'chrome://password-manager/settings\')">複製 Chrome 網址</button>'+
+      '<button class="small" onclick="copyText(\'edge://wallet/passwords\')">複製 Edge 網址</button></div></li>'+
+    '<li>在該頁選「匯出密碼」，CSV 會存到下載資料夾。</li>'+
+    '<li>回這裡偵測 CSV，設定加密密碼後一鍵加密渡送（只顯示筆數，絕不明文上共用碟）。</li>'+
+    '<li>驗證可解密後，確認清除明文 CSV（覆寫後刪除；SSD 不保證物理抹除）。</li>'+
+    '<li>新電腦還原密碼包後，到密碼管理員匯入，再清除該 CSV 明文。</li></ol>'+
+    '<div class="row"><button onclick="detectPasswords()">🔍 偵測密碼 CSV</button>'+
+    '<input type="password" style="max-width:300px" placeholder="加密密碼（不保存，忘記無法還原）" value="'+esc(ui.pwPassword)+'" oninput="ui.pwPassword=this.value"></div>'+
+    '<div style="margin-top:12px">'+csvHtml+'</div>'+
+    (ui.pwLastResult?'<div class="note" style="border-color:var(--green)">'+esc(ui.pwLastResult)+'</div>':"")+'</div>';
+
+  const rep=ui.acceptance;
+  let repHtml="";
+  if(rep){
+    const checks=(rep.mustChecks||[]).map(c=>'<tr><td><b>'+esc(c.label)+'</b></td><td>'+
+      (c.status==="done"?'<span class="badge green">✓ 完成</span>':c.status==="na"?'<span class="badge">不適用</span>':'<span class="badge red">未完成</span>')+
+      '</td><td class="small muted">'+esc(c.detail)+'</td></tr>').join("");
+    const plans=(rep.plans||[]).map(p=>'<tr><td><b>'+esc(p.name)+'</b></td><td>'+esc(p.status)+'</td><td>'+esc(p.packCount)+' 包 / ACK '+esc(p.ackedPacks)+'</td><td style="white-space:nowrap">'+fmtBytes(p.totalSize)+'</td></tr>').join("");
+    repHtml='<div class="card '+(rep.green?"good":"bad")+'"><h2>'+(rep.green?"✅ 可安心交回舊電腦":"⛔ 還不能交回舊電腦")+'</h2>'+
+      '<p style="line-height:1.8">'+esc(rep.verdict)+'</p>'+
+      ((rep.blockers||[]).length?'<h3>未完成項</h3><div class="note" style="border-color:var(--danger)">'+rep.blockers.map(esc).join("<br>")+'</div>':"")+
+      '<div class="statGrid"><div class="stat"><div class="v">'+esc(rep.ackedShips)+' / '+esc(rep.totalShips)+'</div><div class="k">已 ACK 船次</div></div>'+
+      '<div class="stat"><div class="v">'+fmtBytes(rep.pendingBytes)+'</div><div class="k">未渡資料</div></div>'+
+      '<div class="stat"><div class="v">'+esc(rep.estShipsLeft)+'</div><div class="k">預估還需船次</div></div>'+
+      '<div class="stat"><div class="v">'+esc(rep.hashChecked)+'</div><div class="k">hash 驗證通過包數</div></div></div>'+
+      '<h3>必查項</h3><div class="tableWrap"><table><tr><th>項目</th><th>狀態</th><th>說明</th></tr>'+checks+'</table></div>'+
+      '<h3>計畫狀態</h3><div class="tableWrap"><table><tr><th>計畫</th><th>狀態</th><th>封存包</th><th>大小</th></tr>'+plans+'</table></div>'+
+      ((rep.hashProblems||[]).length?'<h3>hash 問題</h3><div class="note" style="border-color:var(--danger)">'+rep.hashProblems.map(esc).join("<br>")+'</div>':"")+
+      ((rep.unreadable||[]).length?'<h3>讀不到（'+rep.unreadable.length+'）</h3><div class="small muted mono" style="line-height:1.7">'+rep.unreadable.slice(0,30).map(o=>esc(o.path)).join("<br>")+'</div>':"")+
+      ((rep.omitted||[]).length?'<h3>排除/遺漏（'+rep.omitted.length+'）</h3><div class="small muted mono" style="line-height:1.7">'+rep.omitted.slice(0,30).map(o=>esc(o.path)+" — "+esc(o.reason)).join("<br>")+'</div>':"")+
+      '<div class="row" style="margin-top:12px"><button onclick="downloadText(\'ferrystack-acceptance.md\',ui.acceptance.markdown)">⬇ 下載 Markdown 報告</button>'+
+      (ui.acceptancePath?'<span class="small muted">已寫出：<span class="mono">'+esc(ui.acceptancePath)+'</span></span>':"")+'</div></div>';
+  }
+  const accCard='<div class="card"><h2>🏁 搬家驗收報告</h2>'+
+    '<p class="small muted" style="line-height:1.75">一鍵檢查計畫、船次、必查項（Chrome 密碼/書籤/Quick Access）、hash 與遺漏清單，明確回答「可否安心交回舊電腦」。全部 ACK 且必查項完成才給綠燈。報告不含任何密碼內容。</p>'+
+    '<button class="teal" onclick="runAcceptance()">🏁 產生驗收報告</button></div>'+repHtml;
+
+  const inv=ui.inventory;
+  let invHtml="";
+  if(inv){
+    const cats={};
+    inv.forEach(it=>{(cats[it.category]=cats[it.category]||[]).push(it);});
+    invHtml=Object.keys(cats).map(cat=>'<h3>'+esc(cat)+'（'+cats[cat].length+'）</h3>'+
+      '<div class="tableWrap"><table><tr><th style="width:36px">完成</th><th>項目</th><th>說明</th><th>計畫</th><th></th></tr>'+
+      cats[cat].map(it=>'<tr><td><input type="checkbox" '+(it.done?"checked":"")+' onchange="toggleInventory(\''+escJs(it.id)+'\',this.checked)" style="width:17px;height:17px"></td>'+
+        '<td><b>'+esc(it.name)+'</b>'+(it.sensitive?' <span class="badge red">敏感</span>':"")+
+        (it.path?'<div class="small muted mono">'+esc(it.path)+'</div>':"")+'</td>'+
+        '<td class="small muted">'+esc(it.detail||"")+(it.note?'<div>'+esc(it.note)+'</div>':"")+'</td>'+
+        '<td>'+(it.path?(it.inPlan?'<span class="badge green">已納入計畫</span>':'<span class="badge amber">未納入</span>'):'<span class="badge">重裝/手動</span>')+'</td>'+
+        '<td>'+(it.path&&!it.inPlan?'<button class="small" onclick="inventoryAdd(\''+escJs(it.path)+'\')">＋加入計畫</button>':"")+'</td></tr>').join("")+
+      '</table></div>').join("");
+  }
+  const invCard='<div class="card"><h2>🧰 程式與設定搬家清單</h2>'+
+    '<p class="small muted" style="line-height:1.75">已安裝程式、VSCode/Chrome/Edge extensions、Git/SSH（只列檔名）、網路磁碟機、印表機、字型、輸入法詞彙。可勾選完成（會保存）、一鍵加入計畫、匯出 Markdown。'+
+    (ui.inventoryNote?'<br>'+esc(ui.inventoryNote):"")+'</p>'+
+    '<div class="row"><button class="primary" onclick="loadInventory()">🧰 產生清單</button>'+
+    '<button onclick="exportInventory()">⬇ 匯出 Markdown</button></div>'+invHtml+'</div>';
+
+  return '<div class="page"><h1>🏁 搬家完成</h1>'+
+    '<p class="pageSub">密碼安全渡送、搬家驗收、程式與設定清單都在這裡——交回舊電腦前，逐項確認不留遺憾。</p>'+
+    pwCard+accCard+invCard+'</div>';
+}
+async function detectPasswords(){
+  try{const res=await call("passwordDetect",{});
+    ui.pwCsvs=res.csvs||[];renderPage();
+    toast(ui.pwCsvs.length?("偵測到 "+ui.pwCsvs.length+" 個密碼 CSV（只顯示筆數）。請加密渡送並清除明文。")
+      :"尚未偵測到密碼 CSV，先從 Chrome 密碼管理員匯出。",ui.pwCsvs.length?"warn":"");
+    if(ui.pwCsvs.length)coach("passwordCsvDetected");
+  }catch(e){toast(e.message,"err");}
+}
+async function openPasswordManager(browser){
+  const url=browser==="edge"?"edge://wallet/passwords":"chrome://password-manager/settings";
+  try{await call("openURL",{url});toast("已嘗試開啟 "+url+"。若沒反應，請複製網址到瀏覽器開啟。");}
+  catch(e){toast(e.message,"warn");}
+}
+function copyText(text){
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(()=>toast("已複製："+text)).catch(()=>toast("複製失敗，請手動輸入："+text,"warn"));
+  }else toast("請手動輸入："+text,"warn");
+}
+async function passwordFerry(path,browser){
+  if(!ui.pwPassword){toast("先設定加密密碼（不保存，忘記無法還原）。","warn");return;}
+  if(!await confirmModal("加密渡送 "+browser+" 密碼","CSV 會加密打包進憑證保險箱並驗證可解密；明文不會上共用碟。完成後會再問你要不要清除明文。","開始加密渡送"))return;
+  try{const res=await call("passwordFerry",{path,browser,password:ui.pwPassword});
+    startJob(res.jobId,{title:"🔐 "+browser+" 密碼加密渡送中",coachEvent:"packDone",
+      onDone:async result=>{
+        ui.pwLastResult=(result&&result.nextStep)||"加密渡送完成。";
+        await detectPasswords();
+        if(await confirmModal("清除明文 CSV？","加密封存包已驗證可解密。現在覆寫清除明文 CSV 嗎？（SSD 不保證物理抹除；未確認不會刪）","清除明文")){
+          await passwordWipe(path,false,true);
+        }
+      }});
+  }catch(e){toast(e.message,"err");}
+}
+async function passwordWipe(path,imported,skipConfirm){
+  if(!skipConfirm&&!await confirmModal("清除明文密碼 CSV","將覆寫後刪除 "+path+"，無法復原（SSD 不保證物理抹除）。確定嗎？","清除明文"))return;
+  try{const res=await call("passwordWipe",{path,confirm:true,imported:!!imported});
+    if(res.state)S=res.state;
+    toast("明文密碼 CSV 已覆寫清除。");
+    await detectPasswords();
+  }catch(e){toast(e.message,"err");}
+}
+async function markPasswordImported(){
+  try{const res=await call("passwordImported",{});
+    if(res.state)S=res.state;
+    toast("已記錄匯入完成。記得到「搬家完成」頁清除還原出的明文 CSV。");
+    goPage("moving");detectPasswords();
+  }catch(e){toast(e.message,"err");}
+}
+async function runAcceptance(){
+  try{const res=await call("acceptanceReport",{});
+    startJob(res.jobId,{title:"🏁 產生搬家驗收報告中",coachEvent:"acceptanceViewed",
+      onDone:result=>{ui.acceptance=result.report;ui.acceptancePath=result.path||"";renderPage();
+        toast(result.report.green?"✅ 驗收綠燈：可安心交回舊電腦。":"⛔ 驗收未通過，請看未完成項。",result.report.green?"":"warn");}});
+  }catch(e){toast(e.message,"err");}
+}
+async function loadInventory(){
+  try{const res=await call("inventory",{});
+    ui.inventory=res.items||[];ui.inventoryNote=res.note||"";renderPage();
+    toast("清單已產生："+ui.inventory.length+" 項。逐項勾選、一鍵加入計畫。");
+  }catch(e){toast(e.message,"err");}
+}
+async function toggleInventory(id,done){
+  try{const res=await call("inventoryToggle",{id,done});
+    if(res.state)S=res.state;
+    const it=(ui.inventory||[]).find(x=>x.id===id);if(it)it.done=done;
+  }catch(e){toast(e.message,"err");}
+}
+async function inventoryAdd(path){
+  try{const res=await call("inventoryAddToPlan",{path});
+    if(res.state)S=res.state;
+    toast(res.already?"已在計畫「"+res.planName+"」來源中。":"已加入計畫「"+res.planName+"」。打包後才會渡送。");
+    await loadInventory();
+  }catch(e){toast(e.message,"err");}
+}
+async function exportInventory(){
+  try{const res=await call("exportInventory",{});
+    downloadText("ferrystack-inventory.md",res.content||"");
+    toast("清單 Markdown 已下載"+(res.path?"，也寫出到 "+res.path:"")+"。");
+  }catch(e){toast(e.message,"err");}
+}
+async function toggleAutoLoop(on){
+  try{await saveSettings({autoLoop:on});await refresh();
+    toast(on?"自動迴圈已開啟：自動裝船→等 ACK→清理→裝下一船。還原仍需你確認。":"自動迴圈已停止。");
+    if(on)coach("autoLoopWaiting");
+  }catch(e){toast(e.message,"err");}
+}
+async function toggleBatteryGuard(on){
+  try{await saveSettings({batteryGuardOff:!on});await refresh();
+    toast(on?"電池守護已啟用。":"電池守護已關閉（手動覆寫：Wave 2 不再暫停）。",on?"":"warn");
+  }catch(e){toast(e.message,"err");}
+}
+async function setBatteryThreshold(v){
+  const n=parseInt(v)||40;
+  try{await saveSettings({batteryThreshold:n});await refresh();toast("電池守護門檻已設為 "+n+"%。");}
+  catch(e){toast(e.message,"err");}
+}
+async function refreshShared(){
+  try{const res=await call("sharedStatus",{});
+    ui.sharedStatus=res.sharedStatus;ui.autoStatus=res.autoStatus;
+    const st=await call("getState",{});S=st.state;INFO=st.info;renderPage();
+  }catch(e){toast(e.message,"err");}
+}
+
 /* ================= settings ================= */
 function pageSettings(){
   const st=S.settings;
   if(!ui.settingsDraft)ui.settingsDraft={sharedDir:st.sharedDir||"",shipCapacityMB:st.shipCapacityMB||280,
-    bufferMB:st.bufferMB==null?20:st.bufferMB,coachEnabled:!!st.coachEnabled};
+    bufferMB:st.bufferMB==null?20:st.bufferMB,coachEnabled:!!st.coachEnabled,autoLoop:!!st.autoLoop,batteryGuardOff:!!st.batteryGuardOff,batteryThreshold:st.batteryThreshold||40};
   const d=ui.settingsDraft;
   const drives=(INFO.drives||[]).map(dr=>'<button class="small" onclick="ui.settingsDraft.sharedDir=\''+escJs(dr.path)+'\';renderPage()">'+
     esc(dr.name||dr.path)+' <span class="muted mono">'+esc(dr.path)+'</span></button>').join(" ");
@@ -979,7 +1175,7 @@ function pageSettings(){
     '<p class="pageSub">共用碟、船容量、教練開關都在這裡；設定與備份清單可以匯出帶著走，換電腦不重來。</p>'+
     '<div class="card"><h2>基本設定</h2><div class="formGrid">'+
       '<div class="field"><label>共用碟路徑（船隻停靠的地方）</label><div class="row">'+
-        '<input type="text" class="grow" value="'+esc(d.sharedDir)+'" oninput="ui.settingsDraft.sharedDir=this.value" placeholder="例如 E:\\">'+
+        '<input type="text" class="grow" value="'+esc(d.sharedDir)+'" oninput="ui.settingsDraft.sharedDir=this.value" placeholder="例如 \\\\NAS\\share 或 Z:\\（網路磁碟）">'+
         '<button onclick="pickSettingsShared()">📁 選…</button></div>'+
         (drives?'<div class="row" style="margin-top:8px"><span class="small muted">偵測到的磁碟：</span>'+drives+'</div>':"")+'</div>'+
       '<div class="field"><label>每船容量上限（MB）</label><input type="number" min="10" step="10" value="'+esc(d.shipCapacityMB)+'" '+
@@ -988,6 +1184,13 @@ function pageSettings(){
       '<div class="field"><label>安全緩衝（MB）</label><input type="number" min="0" step="5" value="'+esc(d.bufferMB)+'" '+
         'oninput="ui.settingsDraft.bufferMB=parseInt(this.value)||0">'+
         '<div class="small muted" style="margin-top:5px">裝船時額外保留的空間，避免共用碟被塞到一滴不剩。</div></div>'+
+      '<div class="field"><label>網路渡口自動迴圈</label><label class="switch" style="font-size:13px;color:var(--text)">'+
+        '<input type="checkbox" '+(d.autoLoop?"checked":"")+' onchange="ui.settingsDraft.autoLoop=this.checked"><span class="track"></span>'+
+        '自動裝船/等 ACK/清理（預設關；還原仍需確認）</label></div>'+
+      '<div class="field"><label>電池守護</label><label class="switch" style="font-size:13px;color:var(--text)">'+
+        '<input type="checkbox" '+(!d.batteryGuardOff?"checked":"")+' onchange="ui.settingsDraft.batteryGuardOff=!this.checked"><span class="track"></span>'+
+        '未插電或低電量時暫停 Wave 2 大檔</label>'+
+        '<div class="row" style="margin-top:8px"><span class="small muted">門檻</span><input type="number" min="5" max="95" style="width:76px" value="'+esc(d.batteryThreshold)+'" oninput="ui.settingsDraft.batteryThreshold=parseInt(this.value)||40"><span class="small muted">%</span></div></div>'+
       '<div class="field"><label>情境教練</label><label class="switch" style="font-size:13px;color:var(--text)">'+
         '<input type="checkbox" '+(d.coachEnabled?"checked":"")+' onchange="ui.settingsDraft.coachEnabled=this.checked"><span class="track"></span>'+
         '只在動作後需要時提示（不開程式就廣播）</label></div>'+
@@ -998,7 +1201,7 @@ function pageSettings(){
       (INFO.dataDirNote?"<br>（"+esc(INFO.dataDirNote)+"）":"")+'<br>使用者目錄：<span class="mono">'+esc(INFO.home||"—")+'</span> · 版本 '+esc(INFO.version||"—")+'</div>'+
     '<div class="modalFoot"><button class="primary" onclick="saveSettingsForm()">💾 儲存設定</button></div></div>'+
     '<div class="grid2"><div class="card"><h2>📤 匯出 / 📥 匯入設定</h2>'+
-      '<p class="small muted" style="line-height:1.7">把計畫與設定匯出成文字，存到隨身碟或貼到新電腦匯入，兩邊設定一致。</p>'+
+      '<p class="small muted" style="line-height:1.7">把計畫與設定匯出成文字，貼到新電腦匯入（公司禁止 USB 儲存，請用文字複製或渡船傳送），兩邊設定一致。</p>'+
       '<div class="row" style="margin-bottom:10px"><button onclick="exportConfig()">匯出設定</button>'+
       (ui.exportText?'<button onclick="downloadText(\'ferrystack-config.json\',ui.exportText)">⬇ 下載檔案</button>':"")+'</div>'+
       (ui.exportPath?'<div class="small muted" style="margin-bottom:8px">已寫出到：<span class="mono">'+esc(ui.exportPath)+'</span></div>':"")+
@@ -1034,7 +1237,7 @@ async function pickSettingsShared(){
 async function saveSettingsForm(){
   const d=ui.settingsDraft;
   try{await saveSettings({sharedDir:d.sharedDir.trim(),shipCapacityMB:d.shipCapacityMB,
-      bufferMB:d.bufferMB,coachEnabled:d.coachEnabled});
+      bufferMB:d.bufferMB,coachEnabled:d.coachEnabled,autoLoop:d.autoLoop,batteryGuardOff:d.batteryGuardOff,batteryThreshold:d.batteryThreshold});
     ui.sharedDirInput=d.sharedDir.trim();ui.settingsDraft=null;await refresh();
     toast("設定已儲存。");coach("settingsSaved");
   }catch(e){toast(e.message,"err");}

@@ -336,3 +336,166 @@ func takeDroppedPaths() []string {
 	dropQueue = nil
 	return out
 }
+
+// --- registry inventory (advapi32, no cgo) ---
+
+var (
+	advapi32          = syscall.NewLazyDLL("advapi32.dll")
+	procRegOpenKey    = advapi32.NewProc("RegOpenKeyExW")
+	procRegEnumKey    = advapi32.NewProc("RegEnumKeyExW")
+	procRegQueryValue = advapi32.NewProc("RegQueryValueExW")
+	procRegEnumValue  = advapi32.NewProc("RegEnumValueW")
+	procRegCloseKey   = advapi32.NewProc("RegCloseKey")
+)
+
+const (
+	hkeyCurrentUser  = 0x80000001
+	hkeyLocalMachine = 0x80000002
+	keyRead          = 0x20019
+	regSZ            = 1
+	regExpandSZ      = 2
+)
+
+func regOpen(root uintptr, path string) (uintptr, bool) {
+	p, err := syscall.UTF16PtrFromString(path)
+	if err != nil {
+		return 0, false
+	}
+	var h uintptr
+	r, _, _ := procRegOpenKey.Call(root, uintptr(unsafe.Pointer(p)), 0, keyRead, uintptr(unsafe.Pointer(&h)))
+	return h, r == 0
+}
+
+func regClose(h uintptr) {
+	if h != 0 {
+		procRegCloseKey.Call(h)
+	}
+}
+
+func regSubKeys(h uintptr) []string {
+	var out []string
+	for i := 0; ; i++ {
+		buf := make([]uint16, 512)
+		size := uint32(len(buf))
+		r, _, _ := procRegEnumKey.Call(h, uintptr(i), uintptr(unsafe.Pointer(&buf[0])),
+			uintptr(unsafe.Pointer(&size)), 0, 0, 0, 0)
+		if r != 0 {
+			break
+		}
+		out = append(out, syscall.UTF16ToString(buf[:size]))
+	}
+	return out
+}
+
+func regString(h uintptr, name string) string {
+	p, err := syscall.UTF16PtrFromString(name)
+	if err != nil {
+		return ""
+	}
+	var typ uint32
+	buf := make([]uint16, 1024)
+	size := uint32(len(buf) * 2)
+	r, _, _ := procRegQueryValue.Call(h, uintptr(unsafe.Pointer(p)), 0,
+		uintptr(unsafe.Pointer(&typ)), uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&size)))
+	if r != 0 || (typ != regSZ && typ != regExpandSZ) {
+		return ""
+	}
+	return syscall.UTF16ToString(buf)
+}
+
+func regValueNames(h uintptr) []string {
+	var out []string
+	for i := 0; ; i++ {
+		buf := make([]uint16, 512)
+		size := uint32(len(buf))
+		r, _, _ := procRegEnumValue.Call(h, uintptr(i), uintptr(unsafe.Pointer(&buf[0])),
+			uintptr(unsafe.Pointer(&size)), 0, 0, 0, 0)
+		if r != 0 {
+			break
+		}
+		out = append(out, syscall.UTF16ToString(buf[:size]))
+	}
+	return out
+}
+
+// readRegistryInventory reads installed programs (HKLM/HKCU, 64/32-bit
+// Uninstall keys), mapped network drives (HKCU\Network) and printers
+// (HKCU Devices). Anything unreadable is reported in Note, not hidden.
+func readRegistryInventory() registryInventory {
+	var inv registryInventory
+	seen := map[string]bool{}
+	uninstallKeys := []struct {
+		root uintptr
+		path string
+	}{
+		{hkeyLocalMachine, `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`},
+		{hkeyLocalMachine, `SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall`},
+		{hkeyCurrentUser, `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`},
+	}
+	anyUninstall := false
+	for _, uk := range uninstallKeys {
+		h, ok := regOpen(uk.root, uk.path)
+		if !ok {
+			continue
+		}
+		anyUninstall = true
+		for _, sub := range regSubKeys(h) {
+			sh, ok := regOpen(h, sub)
+			if !ok {
+				continue
+			}
+			name := regString(sh, "DisplayName")
+			if name != "" && regString(sh, "SystemComponent") != "1" {
+				key := lowerASCII(name)
+				if !seen[key] {
+					seen[key] = true
+					inv.Programs = append(inv.Programs, InstalledProgram{
+						Name: name, Version: regString(sh, "DisplayVersion"),
+						Publisher: regString(sh, "Publisher"),
+					})
+				}
+			}
+			regClose(sh)
+		}
+		regClose(h)
+	}
+	if !anyUninstall {
+		inv.Note = "登錄 Uninstall 機碼讀不到，已安裝程式清單可能不完整。"
+	}
+	if h, ok := regOpen(hkeyCurrentUser, `Network`); ok {
+		for _, drive := range regSubKeys(h) {
+			if sh, ok := regOpen(h, drive); ok {
+				remote := regString(sh, "RemotePath")
+				if remote != "" {
+					inv.NetworkDrives = append(inv.NetworkDrives, drive+": -> "+remote)
+				}
+				regClose(sh)
+			}
+		}
+		regClose(h)
+	}
+	if h, ok := regOpen(hkeyCurrentUser, `Software\Microsoft\Windows NT\CurrentVersion\Devices`); ok {
+		inv.Printers = regValueNames(h)
+		regClose(h)
+	} else if inv.Note == "" {
+		inv.Note = "印表機登錄讀不到，清單可能不含印表機。"
+	}
+	return inv
+}
+
+func lowerASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 32
+		}
+	}
+	return string(b)
+}
+
+// openURL opens a URL (e.g. chrome://password-manager/settings) via the
+// shell. chrome:// URLs only work when Chrome handles them; the UI also
+// offers copy-to-clipboard as a fallback.
+func openURL(url string) error {
+	return openPath(url)
+}

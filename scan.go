@@ -73,16 +73,17 @@ type LocationStat struct {
 }
 
 type ScanResult struct {
-	Locations  []LocationStat   `json:"locations"`
-	LargeFiles []FileCandidate  `json:"largeFiles"`
-	Duplicates []DuplicateGroup `json:"duplicates"`
-	Sensitive  []SensitiveHit   `json:"sensitive"`
-	Unreadable []OmitItem       `json:"unreadable"`
-	Omitted    []OmitItem       `json:"omitted"` // 遺漏保險
-	TotalSize  int64            `json:"totalSize"`
-	TotalFiles int              `json:"totalFiles"`
-	SmallFiles int              `json:"smallFiles"`
-	Summary    ScanSummary      `json:"summary"`
+	Locations    []LocationStat    `json:"locations"`
+	LargeFiles   []FileCandidate   `json:"largeFiles"`
+	Duplicates   []DuplicateGroup  `json:"duplicates"`
+	Sensitive    []SensitiveHit    `json:"sensitive"`
+	Unreadable   []OmitItem        `json:"unreadable"`
+	Omitted      []OmitItem        `json:"omitted"` // 遺漏保險
+	TotalSize    int64             `json:"totalSize"`
+	TotalFiles   int               `json:"totalFiles"`
+	SmallFiles   int               `json:"smallFiles"`
+	Summary      ScanSummary       `json:"summary"`
+	PasswordCSVs []PasswordCSVInfo `json:"passwordCsvs"`
 }
 
 type DuplicateGroup struct {
@@ -98,6 +99,13 @@ type SensitiveHit struct {
 // collectFiles walks sources, applying exclusions. Returns candidates and
 // omitted list (aggregated junk dirs + excluded files, capped samples).
 func collectFiles(sources, excludes []string, ctl *jobCtl) ([]FileCandidate, []OmitItem, []OmitItem) {
+	return collectFilesOpts(sources, excludes, ctl, false)
+}
+
+// collectFilesOpts: allowPasswordCSV only for encrypted vault plans.
+// A plaintext browser password export must never enter a plain plan
+// (e.g. via a broad Downloads/Desktop source) and sail unencrypted.
+func collectFilesOpts(sources, excludes []string, ctl *jobCtl, allowPasswordCSV bool) ([]FileCandidate, []OmitItem, []OmitItem) {
 	var cands []FileCandidate
 	var omitted []OmitItem
 	var unreadable []OmitItem
@@ -120,6 +128,10 @@ func collectFiles(sources, excludes []string, ctl *jobCtl) ([]FileCandidate, []O
 			continue
 		}
 		if !info.IsDir() {
+			if !allowPasswordCSV && isPasswordCSVFile(src) {
+				addOmitted(src, "明文密碼 CSV 不進一般計畫：請走「搬家完成」頁的加密渡送流程，絕不明文上共用碟", info.Size())
+				continue
+			}
 			rel := filepath.Base(src)
 			if ex, reason := matchExclude(rel, excludes); ex {
 				addOmitted(src, reason, info.Size())
@@ -164,6 +176,10 @@ func collectFiles(sources, excludes []string, ctl *jobCtl) ([]FileCandidate, []O
 				if len(unreadable) < 200 {
 					unreadable = append(unreadable, OmitItem{Path: path, Reason: "讀不到檔案資訊：" + err.Error()})
 				}
+				return nil
+			}
+			if !allowPasswordCSV && isPasswordCSVFile(path) {
+				addOmitted(path, "明文密碼 CSV 不進一般計畫：請走「搬家完成」頁的加密渡送流程，絕不明文上共用碟", fi.Size())
 				return nil
 			}
 			if ex, reason := matchExclude(rel, excludes); ex {
@@ -305,6 +321,7 @@ func scanRadar(home string, ctl *jobCtl) (*ScanResult, error) {
 		res.Duplicates = res.Duplicates[:50]
 	}
 
+	res.PasswordCSVs = detectPasswordCSVs(home)
 	res.Summary = ScanSummary{
 		At: time.Now().Format(time.RFC3339), TotalFiles: res.TotalFiles,
 		TotalSize: res.TotalSize, SmallFiles: res.SmallFiles,

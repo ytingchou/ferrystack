@@ -1,6 +1,6 @@
 //go:build windows
 
-// 渡棧 FerryStack v0.1.2 — Windows 11 portable single-exe backup ferry.
+// 渡棧 FerryStack v0.2.0 — Windows 11 portable single-exe backup ferry.
 // No installer, no account, no network. Data + packing staging default to
 // D:\FerryStack (WebView2 DataPath too, avoiding C:); falls back to
 // FerryStackData next to the exe with a clear UI note.

@@ -32,6 +32,10 @@ type coachContext struct {
 	ManualPathAdds  int      // manual path entries this session
 	LargeRatio      float64  // share of total size in Wave 2 (0..1), -1 unknown
 	DetectedMissing []string // labels of bookmarks/Quick Access not in any plan
+	// v0.2.0
+	PasswordCSVCount int  // 明文密碼 CSV 偵測數（-1 unknown）
+	SharedOnline     bool // 網路共用碟可用
+	SharedKnown      bool
 }
 
 func evaluateCoach(st *State, ctx coachContext) *CoachTip {
@@ -102,6 +106,53 @@ func evaluateCoach(st *State, ctx coachContext) *CoachTip {
 				ActionLabel: "去救命模式", ActionTarget: "overview",
 			})
 		}
+	}
+
+	// --- v0.2.0 事件情境 ---
+	switch ctx.Event {
+	case "passwordCsvDetected", "scanDone":
+		if ctx.PasswordCSVCount > 0 && !st.PasswordFerry.ChromeDone {
+			tips = append(tips, CoachTip{
+				ID: "password-csv-plain", Title: "偵測到明文密碼 CSV，先加密渡送",
+				Body:        "你的下載/桌面有瀏覽器密碼匯出 CSV，明文放在那裡很危險，也絕不能直接上共用碟。去「搬家完成」頁一鍵加密渡送，驗證後清除明文。提醒：Login Data 受 DPAPI 綁定，複製檔案到新電腦解不開，匯出 CSV 是正確作法。",
+				Because:     "因為你剛掃描/開啟時，偵測到明文密碼匯出 CSV，而 Chrome 密碼尚未安全渡送。",
+				ActionLabel: "去密碼安全渡送", ActionTarget: "moving",
+			})
+		}
+	case "sharedOffline", "shipLoadFailed":
+		if ctx.SharedKnown && !ctx.SharedOnline && st.Settings.SharedDir != "" {
+			tips = append(tips, CoachTip{
+				ID: "shared-offline", Title: "網路共用碟連不上，先等它恢復",
+				Body:        "共用碟是網路磁碟，斷線時渡棧會暫停裝船/接收，恢復後可續傳，封存包有 hash 驗證、壞船會重送。確認網路/VPN 與磁碟機代號或 UNC 路徑，不要手動刪共用碟上的船。",
+				Because:     "因為你剛操作時，網路共用碟路徑連不上。",
+				ActionLabel: "看渡口狀態", ActionTarget: "overview",
+			})
+		}
+	case "autoLoopWaiting":
+		tips = append(tips, CoachTip{
+			ID: "autoloop-waiting", Title: "自動迴圈等待中",
+			Body:        "網路渡口自動迴圈會自己裝船、等 ACK、清理、裝下一船；新電腦還原仍要你確認。等待太久先確認新電腦已開渡棧接收、共用空間沒被佔滿。",
+			Because:     "因為你剛查看自動迴圈，而它正在等待 ACK 或空間。",
+			ActionLabel: "看渡船艙", ActionTarget: "overview",
+		})
+	case "acceptanceViewed":
+		if !st.PasswordFerry.ChromeDone {
+			tips = append(tips, CoachTip{
+				ID: "acceptance-password", Title: "驗收前先完成 Chrome 密碼渡送",
+				Body:        "搬家驗收的必查項包含 Chrome 密碼。DPAPI 讓 Login Data 複製無用，請走匯出 CSV → 加密渡送 → 新電腦匯入流程，驗收報告才會給綠燈。",
+				Because:     "因為你剛看搬家驗收，而 Chrome 密碼尚未安全渡送。",
+				ActionLabel: "去搬家完成頁", ActionTarget: "moving",
+			})
+		}
+	}
+	// 電池守護中（未插電或低電量）提示插電，不重複廣播靠 seen/never 機制
+	if st.Settings.Role == "sender" && !st.Settings.BatteryGuardOff && ctx.BatteryKnown && (!ctx.Charging || ctx.BatteryPct < 40) && ctx.Event == "packDone" {
+		tips = append(tips, CoachTip{
+			ID: "battery-guard", Title: "電池守護中：大檔已暫停",
+			Body:        "未接電源或電量偏低時，渡棧先送 Wave 0/1、暫停 Wave 2 大檔。插上電源即恢復正常；也可以在總覽關閉守護覆寫，但電池壞了請優先插電。",
+			Because:     "因為你剛打包完成，而電池守護正在生效。",
+			ActionLabel: "看電池狀態", ActionTarget: "overview",
+		})
 	}
 
 	// 電池低且未充電 + 還沒打包救命包
@@ -283,6 +334,11 @@ var helpIntents = []struct {
 	Keywords []string
 	Result   HelpResult
 }{
+	{[]string{"chrome密碼", "chrome 密碼", "密碼備份", "密碼渡送", "login data", "dpapi", "匯出密碼"}, HelpResult{"Chrome 密碼安全渡送", "Login Data 受 Windows DPAPI 綁定舊電腦，複製檔案到新電腦解不開。正確流程：到「搬家完成」頁 → 開啟 chrome://password-manager/settings 匯出 CSV（Windows 驗證只能你本人操作）→ 回渡棧一鍵加密渡送（只顯示筆數，絕不明文上共用碟）→ 驗證後清除明文 → 新電腦還原後匯入並清除明文。Edge 比照。", "moving"}},
+	{[]string{"自動迴圈", "自動裝船", "網路共用", "網路磁碟", "斷線", "續傳"}, HelpResult{"網路渡口自動迴圈", "共用碟是網路磁碟（公司禁止 USB 儲存）。在總覽開啟自動迴圈後，舊電腦自動裝船→等 ACK→清理→裝下一船；斷線暫停、恢復續傳；空間不足等待不刪他人檔案。新電腦偵測到新船只提示，還原永遠要你確認。預設關閉，可隨時停止。", "overview"}},
+	{[]string{"電池守護", "電池", "沒插電", "電量"}, HelpResult{"電池守護", "未接電源或電量低於門檻（預設 40%）時自動守護：先打包/裝船 Wave 0/1、暫停 Wave 2 大檔，並粗估剩餘電量可完成幾船。插電恢復正常；總覽可關閉守護或調整門檻覆寫。", "overview"}},
+	{[]string{"驗收", "交回舊電腦", "搬家完成", "報告"}, HelpResult{"搬家驗收報告", "「搬家完成」頁一鍵產生報告：計畫/船次狀態、必查項（Chrome 密碼、書籤、Quick Access）、hash 驗證、排除與讀不到清單、未渡船次估算。全部 ACK 且必查項完成才給綠燈「可安心交回舊電腦」，可匯出 Markdown。", "moving"}},
+	{[]string{"程式清單", "已安裝程式", "extensions", "設定搬家", "字型", "印表機", "網路磁碟機"}, HelpResult{"程式與設定搬家清單", "「搬家完成」頁產生清單：已安裝程式、VSCode/Chrome/Edge extensions、Git/SSH（只列檔名）、網路磁碟機、印表機、字型、輸入法詞彙。可勾選完成、一鍵把路徑加入計畫、匯出 Markdown。Chrome 密碼 DPAPI 警告也在清單最前。", "moving"}},
 	{[]string{"快速建立", "一鍵建立", "推薦備份", "新手", "第一次", "怎麼開始", "快速備份"}, HelpResult{"快速建立備份（推薦）", "按「⚡ 一鍵建立推薦備份」：先預覽救命包（桌面/文件/下載、VSCode 未存檔、書籤、Quick Access）與瀏覽器與快速存取計畫、第一船 Wave 0 內容與船次估算，確認後才建立計畫；打包與裝船仍由你按。已有同範本/同名計畫不會重複建。", "quickSetup"}},
 	{[]string{"拖放沒反應", "拖不進去", "拖放", "拖曳", "drop"}, HelpResult{"拖放沒反應怎麼辦", "把檔案/資料夾拖進計畫編輯器的虛線拖放區即可加入來源。WebView2 有時拿不到完整路徑，程式會明確提示；這時改用「🗂 選檔案（可多選）」或「📁 選資料夾」，效果一樣。編輯器未開啟時拖入會先暫存，開啟編輯器自動加入。", "plans"}},
 	{[]string{"選檔案", "多選", "挑檔案", "單一檔案"}, HelpResult{"選檔案（可多選）", "計畫編輯器按「🗂 選檔案（可多選）…」，在 Windows 對話框用 Ctrl/Shift 一次挑多個檔案加入來源；資料夾用「📁 選資料夾…」，也可以直接拖放。來源清單以 📁/🗂 標示資料夾與檔案。", "plans"}},
